@@ -13,19 +13,19 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    # Step 1: Checkout code
+    # Step 1: Checkout Repository
     - name: Checkout Code
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
 
-    # Step 2: Unzip Project Archive directly inside the runner workspace
+    # Step 2: Extract Offline Project zip directly inside runner workspace
     - name: Unzip Project Archive
       run: |
         unzip -o offline_health_app_deployable.zip -d extracted_app
         mv extracted_app/* . || true
 
-    # Step 3: Setup Java Development Kit (JDK) 17
+    # Step 3: Setup Java Development Kit (JDK) version 17
     - name: Set up JDK 17
-      uses: actions/setup-java@v3
+      uses: actions/setup-java@v4
       with:
         java-version: '17'
         distribution: 'temurin'
@@ -35,13 +35,13 @@ jobs:
     - name: Grant Executable Permissions
       run: chmod +x gradlew
 
-    # Step 5: Run Android Build and assemble Debug APK
-    - name: Build Debug APK with Gradle
+    # Step 5: Run Android Build and assemble Debug APK file
+    - name: Build with Gradle
       run: ./gradlew assembleDebug
 
-    # Step 6: Upload Output APK to GitHub Actions artifact tab so you can download it
+    # Step 6: Upload Output APK to GitHub Actions artifact tab
     - name: Upload Built APK Artifact
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
-        name: offline-health-predictor-app
+        name: health-classifier-debug-apk
         path: app/build/outputs/apk/debug/app-debug.apk
