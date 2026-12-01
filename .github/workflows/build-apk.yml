@@ -7,23 +7,218 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-    # Step 1: Checkout Repository
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    # Step 2: Extract Offline Project zip directly inside runner workspace
     - name: Unzip Project Archive
       run: |
         unzip -o offline_health_app_deployable.zip -d extracted_app
         mv extracted_app/* . || true
 
-    # Step 3: Setup Java Development Kit (JDK) version 17
+    - name: Inject Complete MainActivity UI and Launcher Manifest
+      run: |
+        cat << 'EOF' > app/src/main/java/com/health/offlinepredictor/MainActivity.kt
+        package com.health.offlinepredictor
+
+        import android.app.Activity
+        import android.graphics.Color
+        import android.graphics.Typeface
+        import android.os.Bundle
+        import android.text.InputType
+        import android.widget.Button
+        import android.widget.EditText
+        import android.widget.LinearLayout
+        import android.widget.ScrollView
+        import android.widget.TextView
+        import org.tensorflow.lite.Interpreter
+        import java.nio.ByteBuffer
+        import java.nio.ByteOrder
+
+        class MainActivity : Activity() {
+            private var interpreter: Interpreter? = null
+
+            private val featureLabels = listOf(
+                "Age (years)" to "35",
+                "BMI" to "24.5",
+                "Glucose (mg/dL)" to "105",
+                "Systolic BP (mmHg)" to "120",
+                "Diastolic BP (mmHg)" to "80",
+                "Heart Rate (bpm)" to "72",
+                "Total Cholesterol (mg/dL)" to "185",
+                "LDL Cholesterol (mg/dL)" to "110",
+                "HDL Cholesterol (mg/dL)" to "55",
+                "Bilirubin (mg/dL)" to "0.8",
+                "Creatinine (mg/dL)" to "0.9",
+                "eGFR" to "95",
+                "Alcohol Use (0=No, 1=Yes)" to "0",
+                "Smoking Status (0=No, 1=Yes)" to "0",
+                "Physical Activity (hrs/week)" to "3",
+                "PHQ-9 Score (Depression 0-27)" to "4",
+                "GAD-7 Score (Anxiety 0-21)" to "4",
+                "Daily Stress Level (1-10)" to "5",
+                "Nightly Sleep Duration (hrs)" to "7"
+            )
+
+            private val diseaseNames = listOf(
+                "Diabetes",
+                "Hypertension",
+                "Heart Disease",
+                "Chronic Kidney Disease (CKD)",
+                "Liver Disease",
+                "Lung Cancer Risk",
+                "Stroke Risk",
+                "Depression",
+                "Anxiety",
+                "Insomnia / Sleep Disorders"
+            )
+
+            override fun onCreate(savedInstanceState: Bundle?) {
+                super.onCreate(savedInstanceState)
+
+                val scrollView = ScrollView(this)
+                val container = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(40, 60, 40, 60)
+                }
+
+                val header = TextView(this).apply {
+                    text = "Offline Health Predictor"
+                    textSize = 24f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, 0, 0, 12)
+                }
+                container.addView(header)
+
+                val disclaimer = TextView(this).apply {
+                    text = "Educational prototype only. Not a medical diagnosis."
+                    textSize = 13f
+                    setTextColor(Color.DKGRAY)
+                    setPadding(0, 0, 0, 24)
+                }
+                container.addView(disclaimer)
+
+                val inputs = mutableListOf<EditText>()
+                for ((label, defaultVal) in featureLabels) {
+                    val tv = TextView(this).apply {
+                        text = label
+                        textSize = 14f
+                        setPadding(0, 12, 0, 4)
+                    }
+                    val et = EditText(this).apply {
+                        setText(defaultVal)
+                        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                    }
+                    container.addView(tv)
+                    container.addView(et)
+                    inputs.add(et)
+                }
+
+                val resultView = TextView(this).apply {
+                    textSize = 15f
+                    setPadding(0, 24, 0, 24)
+                }
+
+                try {
+                    val modelBytes = assets.open("complete_health_predictor.tflite").use { it.readBytes() }
+                    val buffer = ByteBuffer.allocateDirect(modelBytes.size).order(ByteOrder.nativeOrder())
+                    buffer.put(modelBytes)
+                    buffer.rewind()
+                    interpreter = Interpreter(buffer)
+                    resultView.text = "Offline model loaded. Enter values and tap Predict."
+                } catch (e: Exception) {
+                    resultView.text = "Failed to load model: ${e.message}"
+                }
+
+                val predictBtn = Button(this).apply {
+                    text = "Predict Health Risks"
+                    setOnClickListener {
+                        runPrediction(inputs, resultView)
+                    }
+                }
+
+                container.addView(predictBtn)
+                container.addView(resultView)
+                scrollView.addView(container)
+                setContentView(scrollView)
+            }
+
+            private fun runPrediction(inputs: List<EditText>, resultView: TextView) {
+                val tflite = interpreter
+                if (tflite == null) {
+                    resultView.text = "Model is not loaded."
+                    return
+                }
+
+                try {
+                    val inputArray = FloatArray(19) { idx ->
+                        inputs[idx].text.toString().toFloatOrNull() ?: 0f
+                    }
+                    val outputArray = Array(1) { FloatArray(10) }
+                    tflite.run(arrayOf(inputArray), outputArray)
+
+                    val sb = StringBuilder("Predicted Risk Scores:\n\n")
+                    val highRisks = mutableListOf<String>()
+
+                    for (i in diseaseNames.indices) {
+                        val prob = (outputArray[0][i] * 100f).coerceIn(0f, 100f)
+                        val level = when {
+                            prob >= 60f -> "HIGH"
+                            prob >= 35f -> "MODERATE"
+                            else -> "LOW"
+                        }
+                        if (prob >= 50f) highRisks.add(diseaseNames[i])
+                        sb.append(String.format("%s: %.1f%% (%s)\n", diseaseNames[i], prob, level))
+                    }
+
+                    sb.append("\nPreventive Notes:\n")
+                    if (highRisks.isEmpty()) {
+                        sb.append("- All indicators look low risk. Maintain regular exercise, balanced diet, and 7-8 hours of sleep.\n")
+                    } else {
+                        sb.append("- Elevated risk flagged for: ${highRisks.joinToString(", ")}.\n")
+                        if (highRisks.any { it.contains("Depression") || it.contains("Anxiety") || it.contains("Insomnia") }) {
+                            sb.append("- Mental Health Check: Track sleep and stress daily, practice structured breathing, and consider speaking with a qualified counselor.\n")
+                        }
+                        sb.append("- Schedule a standard clinical check-up to verify these lab markers with a doctor.\n")
+                    }
+
+                    resultView.text = sb.toString()
+                } catch (e: Exception) {
+                    resultView.text = "Prediction error: ${e.message}"
+                }
+            }
+
+            override fun onDestroy() {
+                interpreter?.close()
+                super.onDestroy()
+            }
+        }
+        EOF
+
+        cat << 'EOF' > app/src/main/AndroidManifest.xml
+        <?xml version="1.0" encoding="utf-8"?>
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application
+                android:label="Health Predictor"
+                android:allowBackup="true">
+                <activity
+                    android:name="com.health.offlinepredictor.MainActivity"
+                    android:exported="true">
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN" />
+                        <category android:name="android.intent.category.LAUNCHER" />
+                    </intent-filter>
+                </activity>
+            </application>
+        </manifest>
+        EOF
+
     - name: Set up JDK 17
       uses: actions/setup-java@v4
       with:
@@ -31,15 +226,12 @@ jobs:
         distribution: 'temurin'
         cache: 'gradle'
 
-    # Step 4: Add execute permissions to gradlew
     - name: Grant Executable Permissions
       run: chmod +x gradlew
 
-    # Step 5: Run Android Build and assemble Debug APK file
-    - name: Build with Gradle
+    - name: Build Debug APK with Gradle
       run: ./gradlew assembleDebug
 
-    # Step 6: Upload Output APK to GitHub Actions artifact tab
     - name: Upload Built APK Artifact
       uses: actions/upload-artifact@v4
       with:
