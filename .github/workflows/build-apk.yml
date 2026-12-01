@@ -22,7 +22,7 @@ jobs:
         unzip -o offline_health_app_deployable.zip -d extracted_app
         mv extracted_app/* . || true
 
-    - name: Inject Complete MainActivity UI and Launcher Manifest
+    - name: Inject MainActivity with Mental Health Questionnaire
       run: |
         cat << 'EOF' > app/src/main/java/com/health/offlinepredictor/MainActivity.kt
         package com.health.offlinepredictor
@@ -32,10 +32,13 @@ jobs:
         import android.graphics.Typeface
         import android.os.Bundle
         import android.text.InputType
+        import android.view.View
+        import android.widget.ArrayAdapter
         import android.widget.Button
         import android.widget.EditText
         import android.widget.LinearLayout
         import android.widget.ScrollView
+        import android.widget.Spinner
         import android.widget.TextView
         import org.tensorflow.lite.Interpreter
         import java.nio.ByteBuffer
@@ -79,50 +82,108 @@ jobs:
                 "Insomnia / Sleep Disorders"
             )
 
+            private val phq9Questions = listOf(
+                "1. Little interest or pleasure in doing things",
+                "2. Feeling down, depressed, or hopeless",
+                "3. Trouble falling or staying asleep, or sleeping too much",
+                "4. Feeling tired or having little energy",
+                "5. Poor appetite or overeating",
+                "6. Feeling bad about yourself or that you are a failure",
+                "7. Trouble concentrating on reading or tasks",
+                "8. Moving or speaking slowly, or being unusually restless",
+                "9. Thoughts that you would be better off dead or hurting yourself"
+            )
+
+            private val gad7Questions = listOf(
+                "1. Feeling nervous, anxious, or on edge",
+                "2. Not being able to stop or control worrying",
+                "3. Worrying too much about different things",
+                "4. Trouble relaxing",
+                "5. Being so restless that it is hard to sit still",
+                "6. Becoming easily annoyed or irritable",
+                "7. Feeling afraid as if something awful might happen"
+            )
+
+            private val frequencyOptions = arrayOf(
+                "0 - Not at all",
+                "1 - Several days",
+                "2 - More than half the days",
+                "3 - Nearly every day"
+            )
+
             override fun onCreate(savedInstanceState: Bundle?) {
                 super.onCreate(savedInstanceState)
 
-                val scrollView = ScrollView(this)
-                val container = LinearLayout(this).apply {
+                val rootLayout = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(40, 60, 40, 60)
+                    setPadding(32, 48, 32, 32)
                 }
 
                 val header = TextView(this).apply {
                     text = "Offline Health Predictor"
-                    textSize = 24f
+                    textSize = 22f
                     setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 0, 0, 12)
+                    setPadding(0, 0, 0, 8)
                 }
-                container.addView(header)
+                rootLayout.addView(header)
 
                 val disclaimer = TextView(this).apply {
-                    text = "Educational prototype only. Not a medical diagnosis."
-                    textSize = 13f
+                    text = "Educational screening tool only. Not a medical diagnosis."
+                    textSize = 12f
                     setTextColor(Color.DKGRAY)
-                    setPadding(0, 0, 0, 24)
+                    setPadding(0, 0, 0, 16)
                 }
-                container.addView(disclaimer)
+                rootLayout.addView(disclaimer)
+
+                // Top Tab Switcher
+                val tabBar = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, 0, 0, 16)
+                }
+
+                val fullHealthTabBtn = Button(this).apply {
+                    text = "Full Health"
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+
+                val mentalHealthTabBtn = Button(this).apply {
+                    text = "Mental Health Quiz"
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+
+                tabBar.addView(fullHealthTabBtn)
+                tabBar.addView(mentalHealthTabBtn)
+                rootLayout.addView(tabBar)
+
+                val scrollView = ScrollView(this)
+                val contentWrapper = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+
+                // --- SECTION 1: FULL HEALTH PREDICTOR ---
+                val fullHealthLayout = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
 
                 val inputs = mutableListOf<EditText>()
                 for ((label, defaultVal) in featureLabels) {
                     val tv = TextView(this).apply {
                         text = label
                         textSize = 14f
-                        setPadding(0, 12, 0, 4)
+                        setPadding(0, 10, 0, 2)
                     }
                     val et = EditText(this).apply {
                         setText(defaultVal)
                         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                     }
-                    container.addView(tv)
-                    container.addView(et)
+                    fullHealthLayout.addView(tv)
+                    fullHealthLayout.addView(et)
                     inputs.add(et)
                 }
 
-                val resultView = TextView(this).apply {
+                val fullResultView = TextView(this).apply {
                     textSize = 15f
-                    setPadding(0, 24, 0, 24)
+                    setPadding(0, 20, 0, 40)
                 }
 
                 try {
@@ -131,22 +192,190 @@ jobs:
                     buffer.put(modelBytes)
                     buffer.rewind()
                     interpreter = Interpreter(buffer)
-                    resultView.text = "Offline model loaded. Enter values and tap Predict."
+                    fullResultView.text = "Offline model loaded. Enter values and tap Predict."
                 } catch (e: Exception) {
-                    resultView.text = "Failed to load model: ${e.message}"
+                    fullResultView.text = "Failed to load model: ${e.message}"
                 }
 
                 val predictBtn = Button(this).apply {
-                    text = "Predict Health Risks"
+                    text = "Predict All 10 Health Risks"
                     setOnClickListener {
-                        runPrediction(inputs, resultView)
+                        runPrediction(inputs, fullResultView)
+                    }
+                }
+                fullHealthLayout.addView(predictBtn)
+                fullHealthLayout.addView(fullResultView)
+
+                // --- SECTION 2: MENTAL HEALTH QUESTIONNAIRE ---
+                val mentalHealthLayout = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                }
+
+                val quizIntro = TextView(this).apply {
+                    text = "Over the last 2 weeks, how often have you been bothered by the following problems?"
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, 8, 0, 16)
+                }
+                mentalHealthLayout.addView(quizIntro)
+
+                val phqTitle = TextView(this).apply {
+                    text = "Part 1: Depression Screening (PHQ-9)"
+                    textSize = 16f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, 8, 0, 8)
+                }
+                mentalHealthLayout.addView(phqTitle)
+
+                val spinnerAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, frequencyOptions)
+                val phqSpinners = mutableListOf<Spinner>()
+                for (q in phq9Questions) {
+                    val tv = TextView(this).apply {
+                        text = q
+                        textSize = 14f
+                        setPadding(0, 12, 0, 4)
+                    }
+                    val sp = Spinner(this).apply {
+                        adapter = spinnerAdapter
+                    }
+                    mentalHealthLayout.addView(tv)
+                    mentalHealthLayout.addView(sp)
+                    phqSpinners.add(sp)
+                }
+
+                val gadTitle = TextView(this).apply {
+                    text = "Part 2: Anxiety Screening (GAD-7)"
+                    textSize = 16f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, 24, 0, 8)
+                }
+                mentalHealthLayout.addView(gadTitle)
+
+                val gadSpinners = mutableListOf<Spinner>()
+                for (q in gad7Questions) {
+                    val tv = TextView(this).apply {
+                        text = q
+                        textSize = 14f
+                        setPadding(0, 12, 0, 4)
+                    }
+                    val sp = Spinner(this).apply {
+                        adapter = spinnerAdapter
+                    }
+                    mentalHealthLayout.addView(tv)
+                    mentalHealthLayout.addView(sp)
+                    gadSpinners.add(sp)
+                }
+
+                val extraTitle = TextView(this).apply {
+                    text = "Part 3: Daily Stress & Sleep"
+                    textSize = 16f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, 24, 0, 8)
+                }
+                mentalHealthLayout.addView(extraTitle)
+
+                val stressLabel = TextView(this).apply { text = "Daily Stress Level (1 = Very Low, 10 = Extreme)" }
+                val stressInput = EditText(this).apply {
+                    setText("5")
+                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                }
+                val sleepLabel = TextView(this).apply { text = "Average Nightly Sleep (hours)" }
+                val sleepInput = EditText(this).apply {
+                    setText("7")
+                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                }
+                mentalHealthLayout.addView(stressLabel)
+                mentalHealthLayout.addView(stressInput)
+                mentalHealthLayout.addView(sleepLabel)
+                mentalHealthLayout.addView(sleepInput)
+
+                val mentalResultView = TextView(this).apply {
+                    textSize = 15f
+                    setPadding(0, 20, 0, 40)
+                }
+
+                val analyzeMentalBtn = Button(this).apply {
+                    text = "Analyze Mental Health & Sync to Model"
+                    setOnClickListener {
+                        val phqScore = phqSpinners.sumOf { it.selectedItemPosition }
+                        val gadScore = gadSpinners.sumOf { it.selectedItemPosition }
+                        val stressVal = (stressInput.text.toString().toFloatOrNull() ?: 5f).coerceIn(1f, 10f)
+                        val sleepVal = (sleepInput.text.toString().toFloatOrNull() ?: 7f).coerceIn(0f, 24f)
+
+                        // Sync scores directly into the main 19-feature form (indices 15..18)
+                        inputs[15].setText(phqScore.toString())
+                        inputs[16].setText(gadScore.toString())
+                        inputs[17].setText(stressVal.toString())
+                        inputs[18].setText(sleepVal.toString())
+
+                        val phqLevel = when {
+                            phqScore >= 20 -> "Severe"
+                            phqScore >= 15 -> "Moderately Severe"
+                            phqScore >= 10 -> "Moderate"
+                            phqScore >= 5 -> "Mild"
+                            else -> "Minimal"
+                        }
+
+                        val gadLevel = when {
+                            gadScore >= 15 -> "Severe"
+                            gadScore >= 10 -> "Moderate"
+                            gadScore >= 5 -> "Mild"
+                            else -> "Minimal"
+                        }
+
+                        val sb = StringBuilder()
+                        sb.append("Mental Health Assessment:\n\n")
+                        sb.append("Depression (PHQ-9): $phqScore / 27 ($phqLevel)\n")
+                        sb.append("Anxiety (GAD-7): $gadScore / 21 ($gadLevel)\n")
+                        sb.append("Stress Level: $stressVal / 10\n")
+                        sb.append("Sleep Duration: $sleepVal hrs/night\n\n")
+
+                        if (phqSpinners[8].selectedItemPosition > 0) {
+                            sb.append("IMPORTANT: You selected a non-zero response on Question 9. Please reach out immediately to a trusted person, a doctor, or a local mental health helpline.\n\n")
+                        }
+
+                        sb.append("Recommended Next Steps:\n")
+                        if (phqScore >= 10 || gadScore >= 10) {
+                            sb.append("- Your score is in the moderate-to-severe range. Consider scheduling a consultation with a licensed psychologist or doctor.\n")
+                        } else if (phqScore >= 5 || gadScore >= 5) {
+                            sb.append("- Mild symptoms detected. Track your mood for 2 weeks, stay physically active, and keep a consistent sleep schedule.\n")
+                        } else {
+                            sb.append("- Scores are in the minimal range. Maintain your current sleep, exercise, and stress-management habits.\n")
+                        }
+
+                        if (sleepVal < 6f) {
+                            sb.append("- Sleep is below 6 hours. Reduce screen exposure 1 hour before bed and aim for 7-8 hours.\n")
+                        }
+                        if (stressVal >= 7f) {
+                            sb.append("- High daily stress reported. Try 5-10 minutes of slow deep breathing and short breaks between study or work blocks.\n")
+                        }
+
+                        sb.append("\nSynced: These 4 values have been copied to the 'Full Health' tab.")
+                        mentalResultView.text = sb.toString()
                     }
                 }
 
-                container.addView(predictBtn)
-                container.addView(resultView)
-                scrollView.addView(container)
-                setContentView(scrollView)
+                mentalHealthLayout.addView(analyzeMentalBtn)
+                mentalHealthLayout.addView(mentalResultView)
+
+                contentWrapper.addView(fullHealthLayout)
+                contentWrapper.addView(mentalHealthLayout)
+                scrollView.addView(contentWrapper)
+                rootLayout.addView(scrollView)
+                setContentView(rootLayout)
+
+                fullHealthTabBtn.setOnClickListener {
+                    fullHealthLayout.visibility = View.VISIBLE
+                    mentalHealthLayout.visibility = View.GONE
+                    scrollView.scrollTo(0, 0)
+                }
+
+                mentalHealthTabBtn.setOnClickListener {
+                    fullHealthLayout.visibility = View.GONE
+                    mentalHealthLayout.visibility = View.VISIBLE
+                    scrollView.scrollTo(0, 0)
+                }
             }
 
             private fun runPrediction(inputs: List<EditText>, resultView: TextView) {
@@ -183,7 +412,7 @@ jobs:
                     } else {
                         sb.append("- Elevated risk flagged for: ${highRisks.joinToString(", ")}.\n")
                         if (highRisks.any { it.contains("Depression") || it.contains("Anxiety") || it.contains("Insomnia") }) {
-                            sb.append("- Mental Health Check: Track sleep and stress daily, practice structured breathing, and consider speaking with a qualified counselor.\n")
+                            sb.append("- Mental Health Check: Use the 'Mental Health Quiz' tab for a detailed PHQ-9 and GAD-7 breakdown.\n")
                         }
                         sb.append("- Schedule a standard clinical check-up to verify these lab markers with a doctor.\n")
                     }
