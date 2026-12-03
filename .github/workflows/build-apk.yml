@@ -1,4 +1,4 @@
-name: Android Build APK Pipeline
+name: Android Build APK Pipeline (25-Condition Optional Lab + Mental Health)
 
 on:
   push:
@@ -17,12 +17,16 @@ jobs:
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    - name: Unzip Project Archive
+    - name: Unzip Project Archive and Copy 25-Disease Model
       run: |
         unzip -o offline_health_app_deployable.zip -d extracted_app
         mv extracted_app/* . || true
+        if [ -f "complete_health_predictor_25d.tflite" ]; then
+          mkdir -p app/src/main/assets
+          cp -f complete_health_predictor_25d.tflite app/src/main/assets/complete_health_predictor_25d.tflite
+        fi
 
-    - name: Inject MainActivity with Mental Health Questionnaire
+    - name: Inject Optional 45-Parameter UI and Mental Health Quiz
       run: |
         cat << 'EOF' > app/src/main/java/com/health/offlinepredictor/MainActivity.kt
         package com.health.offlinepredictor
@@ -47,39 +51,81 @@ jobs:
         class MainActivity : Activity() {
             private var interpreter: Interpreter? = null
 
-            private val featureLabels = listOf(
-                "Age (years)" to "35",
-                "BMI" to "24.5",
-                "Glucose (mg/dL)" to "105",
-                "Systolic BP (mmHg)" to "120",
-                "Diastolic BP (mmHg)" to "80",
-                "Heart Rate (bpm)" to "72",
-                "Total Cholesterol (mg/dL)" to "185",
-                "LDL Cholesterol (mg/dL)" to "110",
-                "HDL Cholesterol (mg/dL)" to "55",
-                "Bilirubin (mg/dL)" to "0.8",
-                "Creatinine (mg/dL)" to "0.9",
-                "eGFR" to "95",
-                "Alcohol Use (0=No, 1=Yes)" to "0",
-                "Smoking Status (0=No, 1=Yes)" to "0",
-                "Physical Activity (hrs/week)" to "3",
-                "PHQ-9 Score (Depression 0-27)" to "4",
-                "GAD-7 Score (Anxiety 0-21)" to "4",
-                "Daily Stress Level (1-10)" to "5",
-                "Nightly Sleep Duration (hrs)" to "7"
+            // Triple: (Label, Placeholder Hint, Healthy Baseline Fallback if left blank)
+            private val featureSpecs = listOf(
+                Triple("01. Age (years)", "e.g. 25", 30.0f),
+                Triple("02. Haemoglobin (gm/dL)", "Normal: 13.0 - 17.0", 14.5f),
+                Triple("03. RBC Count (Millions/cmm)", "Normal: 4.5 - 5.5", 4.8f),
+                Triple("04. PCV / Hematocrit (%)", "Normal: 40 - 50", 44.0f),
+                Triple("05. MCV (fL)", "Normal: 80 - 100", 88.0f),
+                Triple("06. RDW-CV (%)", "Normal: 11.5 - 14.5", 13.0f),
+                Triple("07. TLC / WBC Count (/cmm)", "Normal: 4000 - 11000", 7500.0f),
+                Triple("08. Neutrophils (%)", "Normal: 40 - 70", 58.0f),
+                Triple("09. Lymphocytes (%)", "Normal: 20 - 40", 32.0f),
+                Triple("10. Platelet Count (/cmm)", "Normal: 150000 - 450000", 250000.0f),
+                Triple("11. ESR (mm/1st hr)", "Normal: 0 - 15", 8.0f),
+                Triple("12. HbA1c (%)", "Normal: < 5.7", 5.2f),
+                Triple("13. Fasting Glucose (mg/dL)", "Normal: 70 - 99", 90.0f),
+                Triple("14. Total Cholesterol (mg/dL)", "Normal: < 200", 175.0f),
+                Triple("15. Triglycerides (mg/dL)", "Normal: < 150", 120.0f),
+                Triple("16. HDL Cholesterol (mg/dL)", "Normal: > 40", 55.0f),
+                Triple("17. LDL Cholesterol (mg/dL)", "Normal: < 100", 95.0f),
+                Triple("18. Bilirubin Total (mg/dL)", "Normal: 0.2 - 1.2", 0.8f),
+                Triple("19. Bilirubin Direct (mg/dL)", "Normal: 0.0 - 0.3", 0.2f),
+                Triple("20. SGOT / AST (U/L)", "Normal: < 40", 25.0f),
+                Triple("21. SGPT / ALT (U/L)", "Normal: < 45", 25.0f),
+                Triple("22. Alkaline Phosphatase / ALP (U/L)", "Normal: 40 - 120", 80.0f),
+                Triple("23. Albumin (gm/dL)", "Normal: 3.5 - 5.2", 4.4f),
+                Triple("24. Urea (mg/dL)", "Normal: 15 - 45", 25.0f),
+                Triple("25. Creatinine (mg/dL)", "Normal: 0.7 - 1.3", 0.9f),
+                Triple("26. Uric Acid (mg/dL)", "Normal: 3.5 - 7.0", 5.0f),
+                Triple("27. Calcium (mg/dL)", "Normal: 8.5 - 10.5", 9.5f),
+                Triple("28. Sodium (mmol/L)", "Normal: 135 - 145", 140.0f),
+                Triple("29. Potassium (mmol/L)", "Normal: 3.5 - 5.1", 4.2f),
+                Triple("30. eGFR (mL/min)", "Normal: > 90", 105.0f),
+                Triple("31. Serum Iron (ug/dL)", "Normal: 60 - 150", 100.0f),
+                Triple("32. TIBC (ug/dL)", "Normal: 250 - 400", 310.0f),
+                Triple("33. Transferrin Saturation (%)", "Normal: 20 - 50", 32.0f),
+                Triple("34. T3 Total (ng/mL)", "Normal: 0.8 - 2.0", 1.1f),
+                Triple("35. T4 Total (ug/dL)", "Normal: 5.0 - 12.0", 8.5f),
+                Triple("36. TSH (uIU/mL)", "Normal: 0.4 - 4.5", 2.5f),
+                Triple("37. Vitamin B12 (pg/mL)", "Normal: 200 - 900", 420.0f),
+                Triple("38. Vitamin D (ng/mL)", "Normal: 30 - 100", 35.0f),
+                Triple("39. C-Reactive Protein / CRP (mg/L)", "Normal: < 5.0", 2.0f),
+                Triple("40. Serum Ferritin (ng/mL)", "Normal: 30 - 300", 110.0f),
+                Triple("41. Serum Amylase (U/L)", "Normal: 30 - 110", 60.0f),
+                Triple("42. Serum Lipase (U/L)", "Normal: 10 - 60", 35.0f),
+                Triple("43. Prothrombin Time (INR)", "Normal: 0.8 - 1.2", 1.0f),
+                Triple("44. Gamma-GT / GGT (U/L)", "Normal: < 50", 28.0f),
+                Triple("45. Lactate Dehydrogenase / LDH (U/L)", "Normal: 140 - 280", 180.0f)
             )
 
             private val diseaseNames = listOf(
-                "Diabetes",
-                "Hypertension",
-                "Heart Disease",
-                "Chronic Kidney Disease (CKD)",
-                "Liver Disease",
-                "Lung Cancer Risk",
-                "Stroke Risk",
-                "Depression",
-                "Anxiety",
-                "Insomnia / Sleep Disorders"
+                "01. Diabetes / Prediabetes",
+                "02. Dyslipidemia / CV Risk",
+                "03. Liver / Biliary Dysfunction",
+                "04. Chronic Kidney Disease",
+                "05. Anemia",
+                "06. Iron Overload / Hemochromatosis",
+                "07. Hypothyroidism",
+                "08. Hyperthyroidism",
+                "09. Vitamin B12 Deficiency",
+                "10. Vitamin D Deficiency",
+                "11. Gout / Hyperuricemia",
+                "12. Acute Pancreatitis Risk",
+                "13. Systemic Inflammation",
+                "14. Bacterial Infection / Leukocytosis",
+                "15. Leukopenia (Low WBC)",
+                "16. Thrombocytopenia (Low Platelets)",
+                "17. Thrombocytosis (High Platelets)",
+                "18. Polycythemia / Erythrocytosis",
+                "19. Hyponatremia (Low Sodium)",
+                "20. Hyperkalemia (High Potassium)",
+                "21. Hypokalemia (Low Potassium)",
+                "22. Hypocalcemia (Low Calcium)",
+                "23. Hypercalcemia (High Calcium)",
+                "24. Hypoalbuminemia",
+                "25. Coagulopathy (Elevated INR)"
             )
 
             private val phq9Questions = listOf(
@@ -120,39 +166,38 @@ jobs:
                 }
 
                 val header = TextView(this).apply {
-                    text = "Offline Health Predictor"
-                    textSize = 22f
+                    text = "Offline Health Predictor (25 Conditions)"
+                    textSize = 20f
                     setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 0, 0, 8)
+                    setPadding(0, 0, 0, 6)
                 }
                 rootLayout.addView(header)
 
                 val disclaimer = TextView(this).apply {
-                    text = "Educational screening tool only. Not a medical diagnosis."
+                    text = "Educational screening prototype only. Consult a doctor for medical diagnosis."
                     textSize = 12f
                     setTextColor(Color.DKGRAY)
-                    setPadding(0, 0, 0, 16)
+                    setPadding(0, 0, 0, 14)
                 }
                 rootLayout.addView(disclaimer)
 
-                // Top Tab Switcher
                 val tabBar = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, 0, 0, 16)
+                    setPadding(0, 0, 0, 14)
                 }
 
-                val fullHealthTabBtn = Button(this).apply {
-                    text = "Full Health"
+                val labTabBtn = Button(this).apply {
+                    text = "Lab Panel (45 Params)"
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
 
-                val mentalHealthTabBtn = Button(this).apply {
+                val mentalTabBtn = Button(this).apply {
                     text = "Mental Health Quiz"
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
 
-                tabBar.addView(fullHealthTabBtn)
-                tabBar.addView(mentalHealthTabBtn)
+                tabBar.addView(labTabBtn)
+                tabBar.addView(mentalTabBtn)
                 rootLayout.addView(tabBar)
 
                 val scrollView = ScrollView(this)
@@ -160,65 +205,93 @@ jobs:
                     orientation = LinearLayout.VERTICAL
                 }
 
-                // --- SECTION 1: FULL HEALTH PREDICTOR ---
-                val fullHealthLayout = LinearLayout(this).apply {
+                // --- TAB 1: OPTIONAL 45-PARAMETER / 25-DISEASE LAB PREDICTOR ---
+                val labLayout = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                 }
 
+                val optionalBanner = TextView(this).apply {
+                    text = "All fields are optional. Fill only the tests available on your report; blank fields automatically assume normal baseline values."
+                    textSize = 13f
+                    setTypeface(null, Typeface.ITALIC)
+                    setTextColor(Color.rgb(0, 90, 140))
+                    setPadding(0, 4, 0, 12)
+                }
+                labLayout.addView(optionalBanner)
+
+                val labResultView = TextView(this).apply {
+                    textSize = 15f
+                    setPadding(0, 14, 0, 24)
+                }
+
+                try {
+                    val modelBytes = assets.open("complete_health_predictor_25d.tflite").use { it.readBytes() }
+                    val buffer = ByteBuffer.allocateDirect(modelBytes.size).order(ByteOrder.nativeOrder())
+                    buffer.put(modelBytes)
+                    buffer.rewind()
+                    interpreter = Interpreter(buffer)
+                    labResultView.text = "Model ready. Enter available report values and tap Analyze."
+                } catch (e: Exception) {
+                    labResultView.text = "Failed to load model: ${e.message}"
+                }
+
                 val inputs = mutableListOf<EditText>()
-                for ((label, defaultVal) in featureLabels) {
+                for ((label, hintText, _) in featureSpecs) {
                     val tv = TextView(this).apply {
                         text = label
                         textSize = 14f
                         setPadding(0, 10, 0, 2)
                     }
                     val et = EditText(this).apply {
-                        setText(defaultVal)
+                        hint = hintText
                         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                     }
-                    fullHealthLayout.addView(tv)
-                    fullHealthLayout.addView(et)
+                    labLayout.addView(tv)
+                    labLayout.addView(et)
                     inputs.add(et)
                 }
 
-                val fullResultView = TextView(this).apply {
-                    textSize = 15f
-                    setPadding(0, 20, 0, 40)
-                }
-
-                try {
-                    val modelBytes = assets.open("complete_health_predictor.tflite").use { it.readBytes() }
-                    val buffer = ByteBuffer.allocateDirect(modelBytes.size).order(ByteOrder.nativeOrder())
-                    buffer.put(modelBytes)
-                    buffer.rewind()
-                    interpreter = Interpreter(buffer)
-                    fullResultView.text = "Offline model loaded. Enter values and tap Predict."
-                } catch (e: Exception) {
-                    fullResultView.text = "Failed to load model: ${e.message}"
+                val actionRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, 16, 0, 8)
                 }
 
                 val predictBtn = Button(this).apply {
-                    text = "Predict All 10 Health Risks"
+                    text = "Analyze Available Tests"
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
                     setOnClickListener {
-                        runPrediction(inputs, fullResultView)
+                        runLabPrediction(inputs, labResultView)
+                        scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
                     }
                 }
-                fullHealthLayout.addView(predictBtn)
-                fullHealthLayout.addView(fullResultView)
 
-                // --- SECTION 2: MENTAL HEALTH QUESTIONNAIRE ---
-                val mentalHealthLayout = LinearLayout(this).apply {
+                val clearBtn = Button(this).apply {
+                    text = "Clear All"
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener {
+                        for (et in inputs) et.setText("")
+                        labResultView.text = "All fields cleared. Enter available report values and tap Analyze."
+                    }
+                }
+
+                actionRow.addView(predictBtn)
+                actionRow.addView(clearBtn)
+                labLayout.addView(actionRow)
+                labLayout.addView(labResultView)
+
+                // --- TAB 2: MENTAL HEALTH QUESTIONNAIRE ---
+                val mentalLayout = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     visibility = View.GONE
                 }
 
                 val quizIntro = TextView(this).apply {
-                    text = "Over the last 2 weeks, how often have you been bothered by the following problems?"
+                    text = "Over the last 2 weeks, how often have you been bothered by the following?"
                     textSize = 14f
                     setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 8, 0, 16)
+                    setPadding(0, 8, 0, 14)
                 }
-                mentalHealthLayout.addView(quizIntro)
+                mentalLayout.addView(quizIntro)
 
                 val phqTitle = TextView(this).apply {
                     text = "Part 1: Depression Screening (PHQ-9)"
@@ -226,7 +299,7 @@ jobs:
                     setTypeface(null, Typeface.BOLD)
                     setPadding(0, 8, 0, 8)
                 }
-                mentalHealthLayout.addView(phqTitle)
+                mentalLayout.addView(phqTitle)
 
                 val spinnerAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, frequencyOptions)
                 val phqSpinners = mutableListOf<Spinner>()
@@ -239,8 +312,8 @@ jobs:
                     val sp = Spinner(this).apply {
                         adapter = spinnerAdapter
                     }
-                    mentalHealthLayout.addView(tv)
-                    mentalHealthLayout.addView(sp)
+                    mentalLayout.addView(tv)
+                    mentalLayout.addView(sp)
                     phqSpinners.add(sp)
                 }
 
@@ -248,9 +321,9 @@ jobs:
                     text = "Part 2: Anxiety Screening (GAD-7)"
                     textSize = 16f
                     setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 24, 0, 8)
+                    setPadding(0, 22, 0, 8)
                 }
-                mentalHealthLayout.addView(gadTitle)
+                mentalLayout.addView(gadTitle)
 
                 val gadSpinners = mutableListOf<Spinner>()
                 for (q in gad7Questions) {
@@ -262,33 +335,33 @@ jobs:
                     val sp = Spinner(this).apply {
                         adapter = spinnerAdapter
                     }
-                    mentalHealthLayout.addView(tv)
-                    mentalHealthLayout.addView(sp)
+                    mentalLayout.addView(tv)
+                    mentalLayout.addView(sp)
                     gadSpinners.add(sp)
                 }
 
                 val extraTitle = TextView(this).apply {
-                    text = "Part 3: Daily Stress & Sleep"
+                    text = "Part 3: Daily Stress & Sleep (Optional)"
                     textSize = 16f
                     setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 24, 0, 8)
+                    setPadding(0, 22, 0, 8)
                 }
-                mentalHealthLayout.addView(extraTitle)
+                mentalLayout.addView(extraTitle)
 
                 val stressLabel = TextView(this).apply { text = "Daily Stress Level (1 = Very Low, 10 = Extreme)" }
                 val stressInput = EditText(this).apply {
-                    setText("5")
+                    hint = "Optional (Default: 5)"
                     inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                 }
                 val sleepLabel = TextView(this).apply { text = "Average Nightly Sleep (hours)" }
                 val sleepInput = EditText(this).apply {
-                    setText("7")
+                    hint = "Optional (Default: 7 hrs)"
                     inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                 }
-                mentalHealthLayout.addView(stressLabel)
-                mentalHealthLayout.addView(stressInput)
-                mentalHealthLayout.addView(sleepLabel)
-                mentalHealthLayout.addView(sleepInput)
+                mentalLayout.addView(stressLabel)
+                mentalLayout.addView(stressInput)
+                mentalLayout.addView(sleepLabel)
+                mentalLayout.addView(sleepInput)
 
                 val mentalResultView = TextView(this).apply {
                     textSize = 15f
@@ -296,18 +369,12 @@ jobs:
                 }
 
                 val analyzeMentalBtn = Button(this).apply {
-                    text = "Analyze Mental Health & Sync to Model"
+                    text = "Analyze Mental Health"
                     setOnClickListener {
                         val phqScore = phqSpinners.sumOf { it.selectedItemPosition }
                         val gadScore = gadSpinners.sumOf { it.selectedItemPosition }
-                        val stressVal = (stressInput.text.toString().toFloatOrNull() ?: 5f).coerceIn(1f, 10f)
-                        val sleepVal = (sleepInput.text.toString().toFloatOrNull() ?: 7f).coerceIn(0f, 24f)
-
-                        // Sync scores directly into the main 19-feature form (indices 15..18)
-                        inputs[15].setText(phqScore.toString())
-                        inputs[16].setText(gadScore.toString())
-                        inputs[17].setText(stressVal.toString())
-                        inputs[18].setText(sleepVal.toString())
+                        val stressVal = (stressInput.text.toString().trim().toFloatOrNull() ?: 5f).coerceIn(1f, 10f)
+                        val sleepVal = (sleepInput.text.toString().trim().toFloatOrNull() ?: 7f).coerceIn(0f, 24f)
 
                         val phqLevel = when {
                             phqScore >= 20 -> "Severe"
@@ -337,48 +404,48 @@ jobs:
 
                         sb.append("Recommended Next Steps:\n")
                         if (phqScore >= 10 || gadScore >= 10) {
-                            sb.append("- Your score is in the moderate-to-severe range. Consider scheduling a consultation with a licensed psychologist or doctor.\n")
+                            sb.append("- Moderate-to-severe range detected. Schedule a consultation with a licensed psychologist or doctor.\n")
                         } else if (phqScore >= 5 || gadScore >= 5) {
                             sb.append("- Mild symptoms detected. Track your mood for 2 weeks, stay physically active, and keep a consistent sleep schedule.\n")
                         } else {
-                            sb.append("- Scores are in the minimal range. Maintain your current sleep, exercise, and stress-management habits.\n")
+                            sb.append("- Minimal range. Maintain your current sleep, exercise, and stress-management routines.\n")
                         }
 
                         if (sleepVal < 6f) {
-                            sb.append("- Sleep is below 6 hours. Reduce screen exposure 1 hour before bed and aim for 7-8 hours.\n")
+                            sb.append("- Sleep is below 6 hours. Avoid screens 1 hour before bed and aim for 7 to 8 hours.\n")
                         }
                         if (stressVal >= 7f) {
-                            sb.append("- High daily stress reported. Try 5-10 minutes of slow deep breathing and short breaks between study or work blocks.\n")
+                            sb.append("- High daily stress reported. Take short breaks between study or work blocks and practice slow breathing.\n")
                         }
 
-                        sb.append("\nSynced: These 4 values have been copied to the 'Full Health' tab.")
                         mentalResultView.text = sb.toString()
+                        scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
                     }
                 }
 
-                mentalHealthLayout.addView(analyzeMentalBtn)
-                mentalHealthLayout.addView(mentalResultView)
+                mentalLayout.addView(analyzeMentalBtn)
+                mentalLayout.addView(mentalResultView)
 
-                contentWrapper.addView(fullHealthLayout)
-                contentWrapper.addView(mentalHealthLayout)
+                contentWrapper.addView(labLayout)
+                contentWrapper.addView(mentalLayout)
                 scrollView.addView(contentWrapper)
                 rootLayout.addView(scrollView)
                 setContentView(rootLayout)
 
-                fullHealthTabBtn.setOnClickListener {
-                    fullHealthLayout.visibility = View.VISIBLE
-                    mentalHealthLayout.visibility = View.GONE
+                labTabBtn.setOnClickListener {
+                    labLayout.visibility = View.VISIBLE
+                    mentalLayout.visibility = View.GONE
                     scrollView.scrollTo(0, 0)
                 }
 
-                mentalHealthTabBtn.setOnClickListener {
-                    fullHealthLayout.visibility = View.GONE
-                    mentalHealthLayout.visibility = View.VISIBLE
+                mentalTabBtn.setOnClickListener {
+                    labLayout.visibility = View.GONE
+                    mentalLayout.visibility = View.VISIBLE
                     scrollView.scrollTo(0, 0)
                 }
             }
 
-            private fun runPrediction(inputs: List<EditText>, resultView: TextView) {
+            private fun runLabPrediction(inputs: List<EditText>, resultView: TextView) {
                 val tflite = interpreter
                 if (tflite == null) {
                     resultView.text = "Model is not loaded."
@@ -386,14 +453,31 @@ jobs:
                 }
 
                 try {
-                    val inputArray = FloatArray(19) { idx ->
-                        inputs[idx].text.toString().toFloatOrNull() ?: 0f
+                    var enteredCount = 0
+                    val inputArray = FloatArray(45) { idx ->
+                        val rawText = inputs[idx].text.toString().trim()
+                        val parsed = rawText.toFloatOrNull()
+                        if (parsed != null) {
+                            enteredCount++
+                            parsed
+                        } else {
+                            featureSpecs[idx].third
+                        }
                     }
-                    val outputArray = Array(1) { FloatArray(10) }
+
+                    if (enteredCount == 0) {
+                        resultView.text = "Please enter at least one test result from your report before running analysis."
+                        return
+                    }
+
+                    val outputArray = Array(1) { FloatArray(25) }
                     tflite.run(arrayOf(inputArray), outputArray)
 
-                    val sb = StringBuilder("Predicted Risk Scores:\n\n")
-                    val highRisks = mutableListOf<String>()
+                    val skippedCount = 45 - enteredCount
+                    val sb = StringBuilder()
+                    sb.append("Evaluated using $enteredCount entered test(s) ($skippedCount untested fields defaulted to normal).\n\n")
+                    sb.append("25-Condition Risk Assessment:\n\n")
+                    val flagged = mutableListOf<String>()
 
                     for (i in diseaseNames.indices) {
                         val prob = (outputArray[0][i] * 100f).coerceIn(0f, 100f)
@@ -402,19 +486,16 @@ jobs:
                             prob >= 35f -> "MODERATE"
                             else -> "LOW"
                         }
-                        if (prob >= 50f) highRisks.add(diseaseNames[i])
+                        if (prob >= 50f) flagged.add(diseaseNames[i])
                         sb.append(String.format("%s: %.1f%% (%s)\n", diseaseNames[i], prob, level))
                     }
 
-                    sb.append("\nPreventive Notes:\n")
-                    if (highRisks.isEmpty()) {
-                        sb.append("- All indicators look low risk. Maintain regular exercise, balanced diet, and 7-8 hours of sleep.\n")
+                    sb.append("\nPreventive Guidance:\n")
+                    if (flagged.isEmpty()) {
+                        sb.append("- All evaluated markers fall in the low-risk range. Maintain balanced nutrition, regular physical activity, and routine check-ups.\n")
                     } else {
-                        sb.append("- Elevated risk flagged for: ${highRisks.joinToString(", ")}.\n")
-                        if (highRisks.any { it.contains("Depression") || it.contains("Anxiety") || it.contains("Insomnia") }) {
-                            sb.append("- Mental Health Check: Use the 'Mental Health Quiz' tab for a detailed PHQ-9 and GAD-7 breakdown.\n")
-                        }
-                        sb.append("- Schedule a standard clinical check-up to verify these lab markers with a doctor.\n")
+                        sb.append("- Elevated probability flagged for: ${flagged.joinToString(", ")}.\n")
+                        sb.append("- Share your printed lab sheet with a qualified physician before taking any supplements or medication.\n")
                     }
 
                     resultView.text = sb.toString()
@@ -434,7 +515,7 @@ jobs:
         <?xml version="1.0" encoding="utf-8"?>
         <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <application
-                android:label="Health Predictor"
+                android:label="Health Predictor 25D"
                 android:allowBackup="true">
                 <activity
                     android:name="com.health.offlinepredictor.MainActivity"
@@ -464,5 +545,5 @@ jobs:
     - name: Upload Built APK Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: health-classifier-debug-apk
+        name: health-classifier-25d-debug-apk
         path: app/build/outputs/apk/debug/app-debug.apk
