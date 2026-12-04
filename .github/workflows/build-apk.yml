@@ -1,4 +1,4 @@
-name: Android Build APK Pipeline (25-Condition Optional Lab + Mental Health)
+name: Android Build Unified APK (Lab 25D + Chest X-Ray + Mental Health)
 
 on:
   push:
@@ -17,29 +17,37 @@ jobs:
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    - name: Unzip Project Archive and Copy 25-Disease Model
+    - name: Unzip Project Archive and Bundle Both TFLite Models
       run: |
         unzip -o offline_health_app_deployable.zip -d extracted_app
         mv extracted_app/* . || true
+        mkdir -p app/src/main/assets
         if [ -f "complete_health_predictor_25d.tflite" ]; then
-          mkdir -p app/src/main/assets
           cp -f complete_health_predictor_25d.tflite app/src/main/assets/complete_health_predictor_25d.tflite
         fi
+        if [ -f "xray_predictor.tflite" ]; then
+          cp -f xray_predictor.tflite app/src/main/assets/xray_predictor.tflite
+        fi
 
-    - name: Inject Optional 45-Parameter UI and Mental Health Quiz
+    - name: Inject Unified 4-Tab UI and Combined Summary
       run: |
         cat << 'EOF' > app/src/main/java/com/health/offlinepredictor/MainActivity.kt
         package com.health.offlinepredictor
 
         import android.app.Activity
+        import android.content.Intent
+        import android.graphics.Bitmap
+        import android.graphics.BitmapFactory
         import android.graphics.Color
         import android.graphics.Typeface
+        import android.net.Uri
         import android.os.Bundle
         import android.text.InputType
         import android.view.View
         import android.widget.ArrayAdapter
         import android.widget.Button
         import android.widget.EditText
+        import android.widget.ImageView
         import android.widget.LinearLayout
         import android.widget.ScrollView
         import android.widget.Spinner
@@ -49,9 +57,16 @@ jobs:
         import java.nio.ByteOrder
 
         class MainActivity : Activity() {
-            private var interpreter: Interpreter? = null
+            private var labInterpreter: Interpreter? = null
+            private var xrayInterpreter: Interpreter? = null
+            private var selectedXrayBitmap: Bitmap? = null
 
-            // Triple: (Label, Placeholder Hint, Healthy Baseline Fallback if left blank)
+            private val PICK_XRAY_REQUEST = 1001
+
+            private var latestLabFlags = mutableListOf<String>()
+            private var latestXrayFlags = mutableListOf<String>()
+            private var latestMentalSummary = "Not evaluated yet."
+
             private val featureSpecs = listOf(
                 Triple("01. Age (years)", "e.g. 25", 30.0f),
                 Triple("02. Haemoglobin (gm/dL)", "Normal: 13.0 - 17.0", 14.5f),
@@ -92,7 +107,7 @@ jobs:
                 Triple("37. Vitamin B12 (pg/mL)", "Normal: 200 - 900", 420.0f),
                 Triple("38. Vitamin D (ng/mL)", "Normal: 30 - 100", 35.0f),
                 Triple("39. C-Reactive Protein / CRP (mg/L)", "Normal: < 5.0", 2.0f),
-                Triple("40. Serum Ferritin (ng/mL)", "Normal: 30 - 300", 110.0f),
+                Triple("40. Serum Ferritin (ng/dL)", "Normal: 30 - 300", 110.0f),
                 Triple("41. Serum Amylase (U/L)", "Normal: 30 - 110", 60.0f),
                 Triple("42. Serum Lipase (U/L)", "Normal: 10 - 60", 35.0f),
                 Triple("43. Prothrombin Time (INR)", "Normal: 0.8 - 1.2", 1.0f),
@@ -100,32 +115,24 @@ jobs:
                 Triple("45. Lactate Dehydrogenase / LDH (U/L)", "Normal: 140 - 280", 180.0f)
             )
 
-            private val diseaseNames = listOf(
-                "01. Diabetes / Prediabetes",
-                "02. Dyslipidemia / CV Risk",
-                "03. Liver / Biliary Dysfunction",
-                "04. Chronic Kidney Disease",
-                "05. Anemia",
-                "06. Iron Overload / Hemochromatosis",
-                "07. Hypothyroidism",
-                "08. Hyperthyroidism",
-                "09. Vitamin B12 Deficiency",
-                "10. Vitamin D Deficiency",
-                "11. Gout / Hyperuricemia",
-                "12. Acute Pancreatitis Risk",
-                "13. Systemic Inflammation",
-                "14. Bacterial Infection / Leukocytosis",
-                "15. Leukopenia (Low WBC)",
-                "16. Thrombocytopenia (Low Platelets)",
-                "17. Thrombocytosis (High Platelets)",
-                "18. Polycythemia / Erythrocytosis",
-                "19. Hyponatremia (Low Sodium)",
-                "20. Hyperkalemia (High Potassium)",
-                "21. Hypokalemia (Low Potassium)",
-                "22. Hypocalcemia (Low Calcium)",
-                "23. Hypercalcemia (High Calcium)",
-                "24. Hypoalbuminemia",
-                "25. Coagulopathy (Elevated INR)"
+            private val labDiseaseNames = listOf(
+                "01. Diabetes / Prediabetes", "02. Dyslipidemia / CV Risk", "03. Liver / Biliary Dysfunction",
+                "04. Chronic Kidney Disease", "05. Anemia", "06. Iron Overload / Hemochromatosis",
+                "07. Hypothyroidism", "08. Hyperthyroidism", "09. Vitamin B12 Deficiency",
+                "10. Vitamin D Deficiency", "11. Gout / Hyperuricemia", "12. Acute Pancreatitis Risk",
+                "13. Systemic Inflammation", "14. Bacterial Infection / Leukocytosis", "15. Leukopenia (Low WBC)",
+                "16. Thrombocytopenia (Low Platelets)", "17. Thrombocytosis (High Platelets)",
+                "18. Polycythemia / Erythrocytosis", "19. Hyponatremia (Low Sodium)",
+                "20. Hyperkalemia (High Potassium)", "21. Hypokalemia (Low Potassium)",
+                "22. Hypocalcemia (Low Calcium)", "23. Hypercalcemia (High Calcium)",
+                "24. Hypoalbuminemia", "25. Coagulopathy (Elevated INR)"
+            )
+
+            private val xrayDiseaseNames = listOf(
+                "Atelectasis", "Cardiomegaly", "Consolidation", "Edema",
+                "Effusion", "Emphysema", "Fibrosis", "Hernia",
+                "Infiltration", "Mass", "Nodule", "Pleural Thickening",
+                "Pneumonia", "Pneumothorax"
             )
 
             private val phq9Questions = listOf(
@@ -157,90 +164,86 @@ jobs:
                 "3 - Nearly every day"
             )
 
+            private lateinit var xrayPreview: ImageView
+            private lateinit var xrayStatusText: TextView
+
             override fun onCreate(savedInstanceState: Bundle?) {
                 super.onCreate(savedInstanceState)
 
                 val rootLayout = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(32, 48, 32, 32)
+                    setPadding(28, 44, 28, 28)
                 }
 
                 val header = TextView(this).apply {
-                    text = "Offline Health Predictor (25 Conditions)"
+                    text = "Unified Offline Health Predictor"
                     textSize = 20f
                     setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 0, 0, 6)
                 }
                 rootLayout.addView(header)
 
                 val disclaimer = TextView(this).apply {
                     text = "Educational screening prototype only. Consult a doctor for medical diagnosis."
-                    textSize = 12f
+                    textSize = 11f
                     setTextColor(Color.DKGRAY)
-                    setPadding(0, 0, 0, 14)
+                    setPadding(0, 2, 0, 10)
                 }
                 rootLayout.addView(disclaimer)
 
-                val tabBar = LinearLayout(this).apply {
+                val navRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                val navRow2 = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, 0, 0, 14)
+                    setPadding(0, 4, 0, 12)
                 }
 
                 val labTabBtn = Button(this).apply {
-                    text = "Lab Panel (45 Params)"
+                    text = "1. Lab (25D)"
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
-
+                val xrayTabBtn = Button(this).apply {
+                    text = "2. Chest X-Ray"
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
                 val mentalTabBtn = Button(this).apply {
-                    text = "Mental Health Quiz"
+                    text = "3. Mental Quiz"
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val combinedTabBtn = Button(this).apply {
+                    text = "4. Full Report"
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
 
-                tabBar.addView(labTabBtn)
-                tabBar.addView(mentalTabBtn)
-                rootLayout.addView(tabBar)
+                navRow1.addView(labTabBtn)
+                navRow1.addView(xrayTabBtn)
+                navRow2.addView(mentalTabBtn)
+                navRow2.addView(combinedTabBtn)
+                rootLayout.addView(navRow1)
+                rootLayout.addView(navRow2)
 
                 val scrollView = ScrollView(this)
-                val contentWrapper = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                }
+                val contentWrapper = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-                // --- TAB 1: OPTIONAL 45-PARAMETER / 25-DISEASE LAB PREDICTOR ---
-                val labLayout = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                }
-
-                val optionalBanner = TextView(this).apply {
-                    text = "All fields are optional. Fill only the tests available on your report; blank fields automatically assume normal baseline values."
-                    textSize = 13f
-                    setTypeface(null, Typeface.ITALIC)
-                    setTextColor(Color.rgb(0, 90, 140))
-                    setPadding(0, 4, 0, 12)
-                }
-                labLayout.addView(optionalBanner)
-
+                val labLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 val labResultView = TextView(this).apply {
-                    textSize = 15f
-                    setPadding(0, 14, 0, 24)
+                    textSize = 14f
+                    setPadding(0, 12, 0, 20)
                 }
 
-                try {
-                    val modelBytes = assets.open("complete_health_predictor_25d.tflite").use { it.readBytes() }
-                    val buffer = ByteBuffer.allocateDirect(modelBytes.size).order(ByteOrder.nativeOrder())
-                    buffer.put(modelBytes)
-                    buffer.rewind()
-                    interpreter = Interpreter(buffer)
-                    labResultView.text = "Model ready. Enter available report values and tap Analyze."
-                } catch (e: Exception) {
-                    labResultView.text = "Failed to load model: ${e.message}"
+                labInterpreter = loadModel("complete_health_predictor_25d.tflite")
+                xrayInterpreter = loadModel("xray_predictor.tflite")
+
+                labResultView.text = if (labInterpreter != null) {
+                    "Lab model loaded. Fill only available report tests; blank fields assume normal values."
+                } else {
+                    "Lab model missing from APK assets."
                 }
 
                 val inputs = mutableListOf<EditText>()
                 for ((label, hintText, _) in featureSpecs) {
                     val tv = TextView(this).apply {
                         text = label
-                        textSize = 14f
-                        setPadding(0, 10, 0, 2)
+                        textSize = 13f
+                        setPadding(0, 8, 0, 2)
                     }
                     val et = EditText(this).apply {
                         hint = hintText
@@ -251,261 +254,319 @@ jobs:
                     inputs.add(et)
                 }
 
-                val actionRow = LinearLayout(this).apply {
+                val labActionRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, 16, 0, 8)
+                    setPadding(0, 14, 0, 8)
                 }
-
-                val predictBtn = Button(this).apply {
-                    text = "Analyze Available Tests"
+                val predictLabBtn = Button(this).apply {
+                    text = "Analyze Lab Tests"
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
                     setOnClickListener {
                         runLabPrediction(inputs, labResultView)
                         scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
                     }
                 }
-
-                val clearBtn = Button(this).apply {
-                    text = "Clear All"
+                val clearLabBtn = Button(this).apply {
+                    text = "Clear"
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     setOnClickListener {
-                        for (et in inputs) et.setText("")
-                        labResultView.text = "All fields cleared. Enter available report values and tap Analyze."
+                        inputs.forEach { it.setText("") }
+                        latestLabFlags.clear()
+                        labResultView.text = "Cleared."
                     }
                 }
-
-                actionRow.addView(predictBtn)
-                actionRow.addView(clearBtn)
-                labLayout.addView(actionRow)
+                labActionRow.addView(predictLabBtn)
+                labActionRow.addView(clearLabBtn)
+                labLayout.addView(labActionRow)
                 labLayout.addView(labResultView)
 
-                // --- TAB 2: MENTAL HEALTH QUESTIONNAIRE ---
+                val xrayLayout = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                }
+
+                xrayStatusText = TextView(this).apply {
+                    text = if (xrayInterpreter != null) {
+                        "Chest X-Ray vision model loaded (14 thoracic findings). Select an X-ray image from your device."
+                    } else {
+                        "xray_predictor.tflite not found in APK assets."
+                    }
+                    textSize = 14f
+                    setPadding(0, 6, 0, 12)
+                }
+                xrayLayout.addView(xrayStatusText)
+
+                val pickXrayBtn = Button(this).apply {
+                    text = "Select Chest X-Ray Image"
+                    setOnClickListener {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "image/*"
+                        }
+                        startActivityForResult(Intent.createChooser(intent, "Select Chest X-Ray"), PICK_XRAY_REQUEST)
+                    }
+                }
+                xrayLayout.addView(pickXrayBtn)
+
+                xrayPreview = ImageView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 520)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(0, 12, 0, 12)
+                }
+                xrayLayout.addView(xrayPreview)
+
+                val xrayResultView = TextView(this).apply {
+                    textSize = 14f
+                    setPadding(0, 10, 0, 24)
+                }
+
+                val analyzeXrayBtn = Button(this).apply {
+                    text = "Analyze Chest X-Ray"
+                    setOnClickListener {
+                        runXrayPrediction(xrayResultView)
+                        scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+                    }
+                }
+                xrayLayout.addView(analyzeXrayBtn)
+                xrayLayout.addView(xrayResultView)
+
                 val mentalLayout = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     visibility = View.GONE
                 }
 
-                val quizIntro = TextView(this).apply {
-                    text = "Over the last 2 weeks, how often have you been bothered by the following?"
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 8, 0, 14)
-                }
-                mentalLayout.addView(quizIntro)
-
-                val phqTitle = TextView(this).apply {
-                    text = "Part 1: Depression Screening (PHQ-9)"
+                val spinnerAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, frequencyOptions)
+                val phqSpinners = mutableListOf<Spinner>()
+                mentalLayout.addView(TextView(this).apply {
+                    text = "Depression Screening (PHQ-9) - Last 2 Weeks"
                     textSize = 16f
                     setTypeface(null, Typeface.BOLD)
                     setPadding(0, 8, 0, 8)
-                }
-                mentalLayout.addView(phqTitle)
-
-                val spinnerAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, frequencyOptions)
-                val phqSpinners = mutableListOf<Spinner>()
+                })
                 for (q in phq9Questions) {
-                    val tv = TextView(this).apply {
-                        text = q
-                        textSize = 14f
-                        setPadding(0, 12, 0, 4)
-                    }
-                    val sp = Spinner(this).apply {
-                        adapter = spinnerAdapter
-                    }
-                    mentalLayout.addView(tv)
+                    mentalLayout.addView(TextView(this).apply { text = q; setPadding(0, 10, 0, 4) })
+                    val sp = Spinner(this).apply { adapter = spinnerAdapter }
                     mentalLayout.addView(sp)
                     phqSpinners.add(sp)
                 }
 
-                val gadTitle = TextView(this).apply {
-                    text = "Part 2: Anxiety Screening (GAD-7)"
+                val gadSpinners = mutableListOf<Spinner>()
+                mentalLayout.addView(TextView(this).apply {
+                    text = "Anxiety Screening (GAD-7) - Last 2 Weeks"
                     textSize = 16f
                     setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 22, 0, 8)
-                }
-                mentalLayout.addView(gadTitle)
-
-                val gadSpinners = mutableListOf<Spinner>()
+                    setPadding(0, 18, 0, 8)
+                })
                 for (q in gad7Questions) {
-                    val tv = TextView(this).apply {
-                        text = q
-                        textSize = 14f
-                        setPadding(0, 12, 0, 4)
-                    }
-                    val sp = Spinner(this).apply {
-                        adapter = spinnerAdapter
-                    }
-                    mentalLayout.addView(tv)
+                    mentalLayout.addView(TextView(this).apply { text = q; setPadding(0, 10, 0, 4) })
+                    val sp = Spinner(this).apply { adapter = spinnerAdapter }
                     mentalLayout.addView(sp)
                     gadSpinners.add(sp)
                 }
 
-                val extraTitle = TextView(this).apply {
-                    text = "Part 3: Daily Stress & Sleep (Optional)"
-                    textSize = 16f
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 22, 0, 8)
-                }
-                mentalLayout.addView(extraTitle)
-
-                val stressLabel = TextView(this).apply { text = "Daily Stress Level (1 = Very Low, 10 = Extreme)" }
-                val stressInput = EditText(this).apply {
-                    hint = "Optional (Default: 5)"
-                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-                }
-                val sleepLabel = TextView(this).apply { text = "Average Nightly Sleep (hours)" }
-                val sleepInput = EditText(this).apply {
-                    hint = "Optional (Default: 7 hrs)"
-                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-                }
-                mentalLayout.addView(stressLabel)
-                mentalLayout.addView(stressInput)
-                mentalLayout.addView(sleepLabel)
-                mentalLayout.addView(sleepInput)
-
                 val mentalResultView = TextView(this).apply {
-                    textSize = 15f
-                    setPadding(0, 20, 0, 40)
+                    textSize = 14f
+                    setPadding(0, 16, 0, 30)
                 }
-
                 val analyzeMentalBtn = Button(this).apply {
                     text = "Analyze Mental Health"
                     setOnClickListener {
                         val phqScore = phqSpinners.sumOf { it.selectedItemPosition }
                         val gadScore = gadSpinners.sumOf { it.selectedItemPosition }
-                        val stressVal = (stressInput.text.toString().trim().toFloatOrNull() ?: 5f).coerceIn(1f, 10f)
-                        val sleepVal = (sleepInput.text.toString().trim().toFloatOrNull() ?: 7f).coerceIn(0f, 24f)
-
                         val phqLevel = when {
-                            phqScore >= 20 -> "Severe"
-                            phqScore >= 15 -> "Moderately Severe"
-                            phqScore >= 10 -> "Moderate"
-                            phqScore >= 5 -> "Mild"
-                            else -> "Minimal"
+                            phqScore >= 20 -> "Severe"; phqScore >= 15 -> "Moderately Severe"
+                            phqScore >= 10 -> "Moderate"; phqScore >= 5 -> "Mild"; else -> "Minimal"
                         }
-
                         val gadLevel = when {
-                            gadScore >= 15 -> "Severe"
-                            gadScore >= 10 -> "Moderate"
-                            gadScore >= 5 -> "Mild"
-                            else -> "Minimal"
+                            gadScore >= 15 -> "Severe"; gadScore >= 10 -> "Moderate"
+                            gadScore >= 5 -> "Mild"; else -> "Minimal"
                         }
-
-                        val sb = StringBuilder()
-                        sb.append("Mental Health Assessment:\n\n")
-                        sb.append("Depression (PHQ-9): $phqScore / 27 ($phqLevel)\n")
-                        sb.append("Anxiety (GAD-7): $gadScore / 21 ($gadLevel)\n")
-                        sb.append("Stress Level: $stressVal / 10\n")
-                        sb.append("Sleep Duration: $sleepVal hrs/night\n\n")
-
+                        latestMentalSummary = "PHQ-9: $phqScore/27 ($phqLevel) | GAD-7: $gadScore/21 ($gadLevel)"
+                        val sb = StringBuilder("Mental Health Assessment:\n\n$latestMentalSummary\n")
                         if (phqSpinners[8].selectedItemPosition > 0) {
-                            sb.append("IMPORTANT: You selected a non-zero response on Question 9. Please reach out immediately to a trusted person, a doctor, or a local mental health helpline.\n\n")
+                            sb.append("\nIMPORTANT: Non-zero response on Question 9. Please speak with a doctor or mental health helpline immediately.\n")
                         }
-
-                        sb.append("Recommended Next Steps:\n")
-                        if (phqScore >= 10 || gadScore >= 10) {
-                            sb.append("- Moderate-to-severe range detected. Schedule a consultation with a licensed psychologist or doctor.\n")
-                        } else if (phqScore >= 5 || gadScore >= 5) {
-                            sb.append("- Mild symptoms detected. Track your mood for 2 weeks, stay physically active, and keep a consistent sleep schedule.\n")
-                        } else {
-                            sb.append("- Minimal range. Maintain your current sleep, exercise, and stress-management routines.\n")
-                        }
-
-                        if (sleepVal < 6f) {
-                            sb.append("- Sleep is below 6 hours. Avoid screens 1 hour before bed and aim for 7 to 8 hours.\n")
-                        }
-                        if (stressVal >= 7f) {
-                            sb.append("- High daily stress reported. Take short breaks between study or work blocks and practice slow breathing.\n")
-                        }
-
                         mentalResultView.text = sb.toString()
                         scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
                     }
                 }
-
                 mentalLayout.addView(analyzeMentalBtn)
                 mentalLayout.addView(mentalResultView)
 
+                val combinedLayout = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                }
+                val combinedResultView = TextView(this).apply {
+                    textSize = 15f
+                    setPadding(0, 12, 0, 30)
+                }
+                val refreshCombinedBtn = Button(this).apply {
+                    text = "Generate Combined Health Summary"
+                    setOnClickListener {
+                        combinedResultView.text = buildCombinedSummary()
+                    }
+                }
+                combinedLayout.addView(refreshCombinedBtn)
+                combinedLayout.addView(combinedResultView)
+
                 contentWrapper.addView(labLayout)
+                contentWrapper.addView(xrayLayout)
                 contentWrapper.addView(mentalLayout)
+                contentWrapper.addView(combinedLayout)
                 scrollView.addView(contentWrapper)
                 rootLayout.addView(scrollView)
                 setContentView(rootLayout)
 
-                labTabBtn.setOnClickListener {
-                    labLayout.visibility = View.VISIBLE
-                    mentalLayout.visibility = View.GONE
+                fun showTab(target: View) {
+                    labLayout.visibility = if (target == labLayout) View.VISIBLE else View.GONE
+                    xrayLayout.visibility = if (target == xrayLayout) View.VISIBLE else View.GONE
+                    mentalLayout.visibility = if (target == mentalLayout) View.VISIBLE else View.GONE
+                    combinedLayout.visibility = if (target == combinedLayout) View.VISIBLE else View.GONE
                     scrollView.scrollTo(0, 0)
                 }
 
-                mentalTabBtn.setOnClickListener {
-                    labLayout.visibility = View.GONE
-                    mentalLayout.visibility = View.VISIBLE
-                    scrollView.scrollTo(0, 0)
+                labTabBtn.setOnClickListener { showTab(labLayout) }
+                xrayTabBtn.setOnClickListener { showTab(xrayLayout) }
+                mentalTabBtn.setOnClickListener { showTab(mentalLayout) }
+                combinedTabBtn.setOnClickListener {
+                    combinedResultView.text = buildCombinedSummary()
+                    showTab(combinedLayout)
+                }
+            }
+
+            override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                super.onActivityResult(requestCode, resultCode, data)
+                if (requestCode == PICK_XRAY_REQUEST && resultCode == RESULT_OK) {
+                    val uri: Uri? = data?.data
+                    if (uri != null) {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            val bmp = BitmapFactory.decodeStream(stream)
+                            if (bmp != null) {
+                                selectedXrayBitmap = bmp
+                                xrayPreview.setImageBitmap(bmp)
+                                xrayStatusText.text = "X-Ray image loaded (${bmp.width}x${bmp.height}). Tap Analyze Chest X-Ray."
+                            }
+                        }
+                    }
+                }
+            }
+
+            private fun loadModel(assetName: String): Interpreter? {
+                return try {
+                    val bytes = assets.open(assetName).use { it.readBytes() }
+                    val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+                    buffer.put(bytes)
+                    buffer.rewind()
+                    Interpreter(buffer)
+                } catch (e: Exception) {
+                    null
                 }
             }
 
             private fun runLabPrediction(inputs: List<EditText>, resultView: TextView) {
-                val tflite = interpreter
-                if (tflite == null) {
-                    resultView.text = "Model is not loaded."
+                val tflite = labInterpreter ?: run {
+                    resultView.text = "Lab model not loaded."
                     return
                 }
-
-                try {
-                    var enteredCount = 0
-                    val inputArray = FloatArray(45) { idx ->
-                        val rawText = inputs[idx].text.toString().trim()
-                        val parsed = rawText.toFloatOrNull()
-                        if (parsed != null) {
-                            enteredCount++
-                            parsed
-                        } else {
-                            featureSpecs[idx].third
-                        }
-                    }
-
-                    if (enteredCount == 0) {
-                        resultView.text = "Please enter at least one test result from your report before running analysis."
-                        return
-                    }
-
-                    val outputArray = Array(1) { FloatArray(25) }
-                    tflite.run(arrayOf(inputArray), outputArray)
-
-                    val skippedCount = 45 - enteredCount
-                    val sb = StringBuilder()
-                    sb.append("Evaluated using $enteredCount entered test(s) ($skippedCount untested fields defaulted to normal).\n\n")
-                    sb.append("25-Condition Risk Assessment:\n\n")
-                    val flagged = mutableListOf<String>()
-
-                    for (i in diseaseNames.indices) {
-                        val prob = (outputArray[0][i] * 100f).coerceIn(0f, 100f)
-                        val level = when {
-                            prob >= 60f -> "HIGH"
-                            prob >= 35f -> "MODERATE"
-                            else -> "LOW"
-                        }
-                        if (prob >= 50f) flagged.add(diseaseNames[i])
-                        sb.append(String.format("%s: %.1f%% (%s)\n", diseaseNames[i], prob, level))
-                    }
-
-                    sb.append("\nPreventive Guidance:\n")
-                    if (flagged.isEmpty()) {
-                        sb.append("- All evaluated markers fall in the low-risk range. Maintain balanced nutrition, regular physical activity, and routine check-ups.\n")
+                var entered = 0
+                val inputArray = FloatArray(45) { idx ->
+                    val parsed = inputs[idx].text.toString().trim().toFloatOrNull()
+                    if (parsed != null) {
+                        entered++
+                        parsed
                     } else {
-                        sb.append("- Elevated probability flagged for: ${flagged.joinToString(", ")}.\n")
-                        sb.append("- Share your printed lab sheet with a qualified physician before taking any supplements or medication.\n")
+                        featureSpecs[idx].third
                     }
-
-                    resultView.text = sb.toString()
-                } catch (e: Exception) {
-                    resultView.text = "Prediction error: ${e.message}"
                 }
+                if (entered == 0) {
+                    resultView.text = "Enter at least one lab value before analyzing."
+                    return
+                }
+                val outputArray = Array(1) { FloatArray(25) }
+                tflite.run(arrayOf(inputArray), outputArray)
+
+                latestLabFlags.clear()
+                val sb = StringBuilder("Evaluated $entered entered test(s) (${45 - entered} defaulted to normal):\n\n")
+                for (i in labDiseaseNames.indices) {
+                    val prob = (outputArray[0][i] * 100f).coerceIn(0f, 100f)
+                    val level = when {
+                        prob >= 60f -> "HIGH"; prob >= 35f -> "MODERATE"; else -> "LOW"
+                    }
+                    if (prob >= 50f) latestLabFlags.add("${labDiseaseNames[i]} (${String.format("%.1f%%", prob)})")
+                    sb.append(String.format("%s: %.1f%% (%s)\n", labDiseaseNames[i], prob, level))
+                }
+                resultView.text = sb.toString()
+            }
+
+            private fun runXrayPrediction(resultView: TextView) {
+                val tflite = xrayInterpreter ?: run {
+                    resultView.text = "xray_predictor.tflite not loaded."
+                    return
+                }
+                val bmp = selectedXrayBitmap ?: run {
+                    resultView.text = "Please select a Chest X-Ray image first."
+                    return
+                }
+                val scaled = Bitmap.createScaledBitmap(bmp, 224, 224, true)
+                val inputBuffer = ByteBuffer.allocateDirect(1 * 224 * 224 * 3 * 4).order(ByteOrder.nativeOrder())
+                val pixels = IntArray(224 * 224)
+                scaled.getPixels(pixels, 0, 224, 0, 0, 224, 224)
+
+                for (pixel in pixels) {
+                    inputBuffer.putFloat(((pixel shr 16) and 0xFF).toFloat())
+                    inputBuffer.putFloat(((pixel shr 8) and 0xFF).toFloat())
+                    inputBuffer.putFloat((pixel and 0xFF).toFloat())
+                }
+                inputBuffer.rewind()
+
+                val outputArray = Array(1) { FloatArray(14) }
+                tflite.run(inputBuffer, outputArray)
+
+                latestXrayFlags.clear()
+                val sb = StringBuilder("Chest X-Ray Screening (14 Findings):\n\n")
+                for (i in xrayDiseaseNames.indices) {
+                    val prob = (outputArray[0][i] * 100f).coerceIn(0f, 100f)
+                    val level = when {
+                        prob >= 50f -> "ELEVATED"; prob >= 25f -> "BORDERLINE"; else -> "LOW"
+                    }
+                    if (prob >= 40f) latestXrayFlags.add("${xrayDiseaseNames[i]} (${String.format("%.1f%%", prob)})")
+                    sb.append(String.format("%s: %.1f%% (%s)\n", xrayDiseaseNames[i], prob, level))
+                }
+                resultView.text = sb.toString()
+            }
+
+            private fun buildCombinedSummary(): String {
+                val sb = StringBuilder("=== COMBINED OFFLINE HEALTH REPORT ===\n\n")
+                sb.append("1. Blood & Lab Biomarker Flags (25 Conditions):\n")
+                if (latestLabFlags.isEmpty()) {
+                    sb.append("- No elevated lab conditions flagged (or lab tests not run yet).\n\n")
+                } else {
+                    latestLabFlags.forEach { sb.append("- $it\n") }
+                    sb.append("\n")
+                }
+
+                sb.append("2. Chest X-Ray Vision Findings (14 Conditions):\n")
+                if (latestXrayFlags.isEmpty()) {
+                    sb.append("- No elevated thoracic X-ray findings flagged (or X-ray not analyzed yet).\n\n")
+                } else {
+                    latestXrayFlags.forEach { sb.append("- $it\n") }
+                    sb.append("\n")
+                }
+
+                sb.append("3. Mental Health Screening:\n- $latestMentalSummary\n\n")
+
+                if (latestLabFlags.any { it.contains("Infection") || it.contains("Inflammation") } &&
+                    latestXrayFlags.any { it.contains("Pneumonia") || it.contains("Consolidation") || it.contains("Infiltration") }) {
+                    sb.append("CROSS-MODAL ALERT: Elevated inflammatory/WBC blood markers alongside pulmonary X-ray findings. Seek prompt medical evaluation.\n\n")
+                }
+
+                sb.append("Note: Always share your original lab reports and X-ray films with a licensed physician.")
+                return sb.toString()
             }
 
             override fun onDestroy() {
-                interpreter?.close()
+                labInterpreter?.close()
+                xrayInterpreter?.close()
                 super.onDestroy()
             }
         }
@@ -515,7 +576,7 @@ jobs:
         <?xml version="1.0" encoding="utf-8"?>
         <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <application
-                android:label="Health Predictor 25D"
+                android:label="Unified Health Predictor"
                 android:allowBackup="true">
                 <activity
                     android:name="com.health.offlinepredictor.MainActivity"
@@ -545,5 +606,5 @@ jobs:
     - name: Upload Built APK Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: health-classifier-25d-debug-apk
+        name: unified-health-predictor-apk
         path: app/build/outputs/apk/debug/app-debug.apk
