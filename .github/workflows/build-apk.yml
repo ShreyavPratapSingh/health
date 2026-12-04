@@ -1,4 +1,4 @@
-name: Android Build Unified APK (Lab 25D + Chest X-Ray + Mental Health)
+name: Android Build Unified APK (PDF Lab Import + 25D + Chest X-Ray + Mental Health)
 
 on:
   push:
@@ -29,8 +29,37 @@ jobs:
           cp -f xray_predictor.tflite app/src/main/assets/xray_predictor.tflite
         fi
 
-    - name: Inject Unified 4-Tab UI and Combined Summary
+    - name: Add Offline ML Kit OCR Dependency to Gradle
       run: |
+        python3 - << 'PYEOF'
+        import os, re
+
+        dep_groovy = "    implementation 'com.google.mlkit:text-recognition:16.0.1'\n"
+        dep_kts = '    implementation("com.google.mlkit:text-recognition:16.0.1")\n'
+
+        for path, dep_line in [("app/build.gradle", dep_groovy), ("app/build.gradle.kts", dep_kts)]:
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    content = f.read()
+                if "com.google.mlkit:text-recognition" not in content:
+                    new_content, count = re.subn(
+                        r"(dependencies\s*\{)",
+                        r"\1\n" + dep_line,
+                        content,
+                        count=1
+                    )
+                    if count == 0:
+                        new_content = content + "\ndependencies {\n" + dep_line + "}\n"
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(new_content)
+                    print(f"Injected ML Kit dependency into {path}")
+                else:
+                    print(f"ML Kit dependency already present in {path}")
+        PYEOF
+
+    - name: Inject Unified 4-Tab UI with Direct PDF Auto-Fill
+      run: |
+        mkdir -p app/src/main/java/com/health/offlinepredictor
         cat << 'EOF' > app/src/main/java/com/health/offlinepredictor/MainActivity.kt
         package com.health.offlinepredictor
 
@@ -40,6 +69,7 @@ jobs:
         import android.graphics.BitmapFactory
         import android.graphics.Color
         import android.graphics.Typeface
+        import android.graphics.pdf.PdfRenderer
         import android.net.Uri
         import android.os.Bundle
         import android.text.InputType
@@ -52,9 +82,15 @@ jobs:
         import android.widget.ScrollView
         import android.widget.Spinner
         import android.widget.TextView
+        import com.google.android.gms.tasks.Tasks
+        import com.google.mlkit.vision.common.InputImage
+        import com.google.mlkit.vision.text.TextRecognition
+        import com.google.mlkit.vision.text.latin.TextRecognizerOptions
         import org.tensorflow.lite.Interpreter
         import java.nio.ByteBuffer
         import java.nio.ByteOrder
+        import java.util.concurrent.Executors
+        import kotlin.math.min
 
         class MainActivity : Activity() {
             private var labInterpreter: Interpreter? = null
@@ -62,57 +98,68 @@ jobs:
             private var selectedXrayBitmap: Bitmap? = null
 
             private val PICK_XRAY_REQUEST = 1001
+            private val PICK_PDF_REQUEST = 1002
+            private val bgExecutor = Executors.newSingleThreadExecutor()
 
             private var latestLabFlags = mutableListOf<String>()
             private var latestXrayFlags = mutableListOf<String>()
             private var latestMentalSummary = "Not evaluated yet."
 
+            data class FeatureSpec(
+                val label: String,
+                val hint: String,
+                val baseline: Float,
+                val minVal: Float,
+                val maxVal: Float,
+                val aliases: List<String>
+            )
+
             private val featureSpecs = listOf(
-                Triple("01. Age (years)", "e.g. 25", 30.0f),
-                Triple("02. Haemoglobin (gm/dL)", "Normal: 13.0 - 17.0", 14.5f),
-                Triple("03. RBC Count (Millions/cmm)", "Normal: 4.5 - 5.5", 4.8f),
-                Triple("04. PCV / Hematocrit (%)", "Normal: 40 - 50", 44.0f),
-                Triple("05. MCV (fL)", "Normal: 80 - 100", 88.0f),
-                Triple("06. RDW-CV (%)", "Normal: 11.5 - 14.5", 13.0f),
-                Triple("07. TLC / WBC Count (/cmm)", "Normal: 4000 - 11000", 7500.0f),
-                Triple("08. Neutrophils (%)", "Normal: 40 - 70", 58.0f),
-                Triple("09. Lymphocytes (%)", "Normal: 20 - 40", 32.0f),
-                Triple("10. Platelet Count (/cmm)", "Normal: 150000 - 450000", 250000.0f),
-                Triple("11. ESR (mm/1st hr)", "Normal: 0 - 15", 8.0f),
-                Triple("12. HbA1c (%)", "Normal: < 5.7", 5.2f),
-                Triple("13. Fasting Glucose (mg/dL)", "Normal: 70 - 99", 90.0f),
-                Triple("14. Total Cholesterol (mg/dL)", "Normal: < 200", 175.0f),
-                Triple("15. Triglycerides (mg/dL)", "Normal: < 150", 120.0f),
-                Triple("16. HDL Cholesterol (mg/dL)", "Normal: > 40", 55.0f),
-                Triple("17. LDL Cholesterol (mg/dL)", "Normal: < 100", 95.0f),
-                Triple("18. Bilirubin Total (mg/dL)", "Normal: 0.2 - 1.2", 0.8f),
-                Triple("19. Bilirubin Direct (mg/dL)", "Normal: 0.0 - 0.3", 0.2f),
-                Triple("20. SGOT / AST (U/L)", "Normal: < 40", 25.0f),
-                Triple("21. SGPT / ALT (U/L)", "Normal: < 45", 25.0f),
-                Triple("22. Alkaline Phosphatase / ALP (U/L)", "Normal: 40 - 120", 80.0f),
-                Triple("23. Albumin (gm/dL)", "Normal: 3.5 - 5.2", 4.4f),
-                Triple("24. Urea (mg/dL)", "Normal: 15 - 45", 25.0f),
-                Triple("25. Creatinine (mg/dL)", "Normal: 0.7 - 1.3", 0.9f),
-                Triple("26. Uric Acid (mg/dL)", "Normal: 3.5 - 7.0", 5.0f),
-                Triple("27. Calcium (mg/dL)", "Normal: 8.5 - 10.5", 9.5f),
-                Triple("28. Sodium (mmol/L)", "Normal: 135 - 145", 140.0f),
-                Triple("29. Potassium (mmol/L)", "Normal: 3.5 - 5.1", 4.2f),
-                Triple("30. eGFR (mL/min)", "Normal: > 90", 105.0f),
-                Triple("31. Serum Iron (ug/dL)", "Normal: 60 - 150", 100.0f),
-                Triple("32. TIBC (ug/dL)", "Normal: 250 - 400", 310.0f),
-                Triple("33. Transferrin Saturation (%)", "Normal: 20 - 50", 32.0f),
-                Triple("34. T3 Total (ng/mL)", "Normal: 0.8 - 2.0", 1.1f),
-                Triple("35. T4 Total (ug/dL)", "Normal: 5.0 - 12.0", 8.5f),
-                Triple("36. TSH (uIU/mL)", "Normal: 0.4 - 4.5", 2.5f),
-                Triple("37. Vitamin B12 (pg/mL)", "Normal: 200 - 900", 420.0f),
-                Triple("38. Vitamin D (ng/mL)", "Normal: 30 - 100", 35.0f),
-                Triple("39. C-Reactive Protein / CRP (mg/L)", "Normal: < 5.0", 2.0f),
-                Triple("40. Serum Ferritin (ng/dL)", "Normal: 30 - 300", 110.0f),
-                Triple("41. Serum Amylase (U/L)", "Normal: 30 - 110", 60.0f),
-                Triple("42. Serum Lipase (U/L)", "Normal: 10 - 60", 35.0f),
-                Triple("43. Prothrombin Time (INR)", "Normal: 0.8 - 1.2", 1.0f),
-                Triple("44. Gamma-GT / GGT (U/L)", "Normal: < 50", 28.0f),
-                Triple("45. Lactate Dehydrogenase / LDH (U/L)", "Normal: 140 - 280", 180.0f)
+                FeatureSpec("01. Age (years)", "e.g. 25", 30.0f, 1f, 120f, listOf("age")),
+                FeatureSpec("02. Haemoglobin (gm/dL)", "Normal: 13.0 - 17.0", 14.5f, 2f, 25f, listOf("haemoglobin", "hemoglobin", "hgb", "hb")),
+                FeatureSpec("03. RBC Count (Millions/cmm)", "Normal: 4.5 - 5.5", 4.8f, 1f, 10f, listOf("rbc count", "total rbc", "red blood cell", "rbc")),
+                FeatureSpec("04. PCV / Hematocrit (%)", "Normal: 40 - 50", 44.0f, 10f, 75f, listOf("packed cell volume", "hematocrit", "haematocrit", "pcv", "hct")),
+                FeatureSpec("05. MCV (fL)", "Normal: 80 - 100", 88.0f, 40f, 150f, listOf("mean corpuscular volume", "mcv")),
+                FeatureSpec("06. RDW-CV (%)", "Normal: 11.5 - 14.5", 13.0f, 8f, 35f, listOf("rdw-cv", "rdw cv", "rdw")),
+                FeatureSpec("07. TLC / WBC Count (/cmm)", "Normal: 4000 - 11000", 7500.0f, 500f, 150000f, listOf("total leucocyte count", "total leukocyte count", "wbc count", "tlc", "wbc")),
+                FeatureSpec("08. Neutrophils (%)", "Normal: 40 - 70", 58.0f, 1f, 99f, listOf("neutrophils", "neutrophil", "polymorphs")),
+                FeatureSpec("09. Lymphocytes (%)", "Normal: 20 - 40", 32.0f, 1f, 99f, listOf("lymphocytes", "lymphocyte")),
+                FeatureSpec("10. Platelet Count (/cmm)", "Normal: 150000 - 450000", 250000.0f, 5000f, 2000000f, listOf("platelet count", "platelets", "plt")),
+                FeatureSpec("11. ESR (mm/1st hr)", "Normal: 0 - 15", 8.0f, 0.5f, 160f, listOf("erythrocyte sedimentation rate", "esr")),
+                FeatureSpec("12. HbA1c (%)", "Normal: < 5.7", 5.2f, 3f, 20f, listOf("hba1c", "hb a1c", "glycosylated hemoglobin", "glycated hemoglobin")),
+                FeatureSpec("13. Fasting Glucose (mg/dL)", "Normal: 70 - 99", 90.0f, 30f, 700f, listOf("fasting blood sugar", "fasting glucose", "glucose fasting", "blood glucose fasting", "fbs")),
+                FeatureSpec("14. Total Cholesterol (mg/dL)", "Normal: < 200", 175.0f, 50f, 600f, listOf("total cholesterol", "cholesterol total", "serum cholesterol", "cholesterol")),
+                FeatureSpec("15. Triglycerides (mg/dL)", "Normal: < 150", 120.0f, 20f, 1500f, listOf("triglycerides", "triglyceride", "tgl")),
+                FeatureSpec("16. HDL Cholesterol (mg/dL)", "Normal: > 40", 55.0f, 10f, 150f, listOf("hdl cholesterol", "cholesterol hdl", "hdl")),
+                FeatureSpec("17. LDL Cholesterol (mg/dL)", "Normal: < 100", 95.0f, 20f, 450f, listOf("ldl cholesterol", "cholesterol ldl", "ldl")),
+                FeatureSpec("18. Bilirubin Total (mg/dL)", "Normal: 0.2 - 1.2", 0.8f, 0.05f, 40f, listOf("bilirubin total", "total bilirubin", "serum bilirubin total")),
+                FeatureSpec("19. Bilirubin Direct (mg/dL)", "Normal: 0.0 - 0.3", 0.2f, 0.01f, 30f, listOf("bilirubin direct", "direct bilirubin", "conjugated bilirubin")),
+                FeatureSpec("20. SGOT / AST (U/L)", "Normal: < 40", 25.0f, 3f, 2000f, listOf("sgot", "aspartate aminotransferase", "ast")),
+                FeatureSpec("21. SGPT / ALT (U/L)", "Normal: < 45", 25.0f, 3f, 2000f, listOf("sgpt", "alanine aminotransferase", "alt")),
+                FeatureSpec("22. Alkaline Phosphatase / ALP (U/L)", "Normal: 40 - 120", 80.0f, 10f, 1500f, listOf("alkaline phosphatase", "alk phosphatase", "alp")),
+                FeatureSpec("23. Albumin (gm/dL)", "Normal: 3.5 - 5.2", 4.4f, 1f, 7f, listOf("serum albumin", "albumin")),
+                FeatureSpec("24. Urea (mg/dL)", "Normal: 15 - 45", 25.0f, 3f, 300f, listOf("blood urea", "serum urea", "urea")),
+                FeatureSpec("25. Creatinine (mg/dL)", "Normal: 0.7 - 1.3", 0.9f, 0.2f, 25f, listOf("serum creatinine", "creatinine")),
+                FeatureSpec("26. Uric Acid (mg/dL)", "Normal: 3.5 - 7.0", 5.0f, 1f, 25f, listOf("uric acid", "serum uric acid")),
+                FeatureSpec("27. Calcium (mg/dL)", "Normal: 8.5 - 10.5", 9.5f, 4f, 18f, listOf("serum calcium", "total calcium", "calcium")),
+                FeatureSpec("28. Sodium (mmol/L)", "Normal: 135 - 145", 140.0f, 100f, 180f, listOf("serum sodium", "sodium")),
+                FeatureSpec("29. Potassium (mmol/L)", "Normal: 3.5 - 5.1", 4.2f, 1.5f, 10f, listOf("serum potassium", "potassium")),
+                FeatureSpec("30. eGFR (mL/min)", "Normal: > 90", 105.0f, 5f, 200f, listOf("egfr", "estimated gfr", "gfr")),
+                FeatureSpec("31. Serum Iron (ug/dL)", "Normal: 60 - 150", 100.0f, 5f, 600f, listOf("serum iron", "iron")),
+                FeatureSpec("32. TIBC (ug/dL)", "Normal: 250 - 400", 310.0f, 80f, 800f, listOf("total iron binding capacity", "tibc")),
+                FeatureSpec("33. Transferrin Saturation (%)", "Normal: 20 - 50", 32.0f, 1f, 100f, listOf("transferrin saturation", "tsat")),
+                FeatureSpec("34. T3 Total (ng/mL)", "Normal: 0.8 - 2.0", 1.1f, 0.1f, 15f, listOf("triiodothyronine", "t3 total", "total t3", "t3")),
+                FeatureSpec("35. T4 Total (ug/dL)", "Normal: 5.0 - 12.0", 8.5f, 0.5f, 35f, listOf("thyroxine", "t4 total", "total t4", "t4")),
+                FeatureSpec("36. TSH (uIU/mL)", "Normal: 0.4 - 4.5", 2.5f, 0.005f, 200f, listOf("thyroid stimulating hormone", "tsh")),
+                FeatureSpec("37. Vitamin B12 (pg/mL)", "Normal: 200 - 900", 420.0f, 30f, 3000f, listOf("vitamin b12", "vit b12", "cyanocobalamin", "b12")),
+                FeatureSpec("38. Vitamin D (ng/mL)", "Normal: 30 - 100", 35.0f, 2f, 200f, listOf("25-oh vitamin d", "vitamin d", "vit d", "25 hydroxy")),
+                FeatureSpec("39. C-Reactive Protein / CRP (mg/L)", "Normal: < 5.0", 2.0f, 0.05f, 400f, listOf("c-reactive protein", "c reactive protein", "hs-crp", "crp")),
+                FeatureSpec("40. Serum Ferritin (ng/mL)", "Normal: 30 - 300", 110.0f, 1f, 5000f, listOf("serum ferritin", "ferritin")),
+                FeatureSpec("41. Serum Amylase (U/L)", "Normal: 30 - 110", 60.0f, 5f, 2000f, listOf("serum amylase", "amylase")),
+                FeatureSpec("42. Serum Lipase (U/L)", "Normal: 10 - 60", 35.0f, 3f, 2000f, listOf("serum lipase", "lipase")),
+                FeatureSpec("43. Prothrombin Time (INR)", "Normal: 0.8 - 1.2", 1.0f, 0.5f, 12f, listOf("international normalized ratio", "pt-inr", "inr")),
+                FeatureSpec("44. Gamma-GT / GGT (U/L)", "Normal: < 50", 28.0f, 3f, 1500f, listOf("gamma glutamyl", "gamma-gt", "gamma gt", "ggtp", "ggt")),
+                FeatureSpec("45. Lactate Dehydrogenase / LDH (U/L)", "Normal: 140 - 280", 180.0f, 30f, 3000f, listOf("lactate dehydrogenase", "ldh"))
             )
 
             private val labDiseaseNames = listOf(
@@ -164,6 +211,9 @@ jobs:
                 "3 - Nearly every day"
             )
 
+            private val labInputs = mutableListOf<EditText>()
+            private lateinit var pdfStatusText: TextView
+            private lateinit var labResultView: TextView
             private lateinit var xrayPreview: ImageView
             private lateinit var xrayStatusText: TextView
 
@@ -183,7 +233,7 @@ jobs:
                 rootLayout.addView(header)
 
                 val disclaimer = TextView(this).apply {
-                    text = "Educational screening prototype only. Consult a doctor for medical diagnosis."
+                    text = "Educational screening prototype only. Always review PDF-extracted numbers and consult a doctor."
                     textSize = 11f
                     setTextColor(Color.DKGRAY)
                     setPadding(0, 2, 0, 10)
@@ -223,8 +273,30 @@ jobs:
                 val scrollView = ScrollView(this)
                 val contentWrapper = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+                // --- TAB 1: LAB PANEL + DIRECT PDF IMPORT ---
                 val labLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                val labResultView = TextView(this).apply {
+
+                val uploadPdfBtn = Button(this).apply {
+                    text = "Upload Lab Report PDF (Auto-Fill)"
+                    setOnClickListener {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/pdf"
+                        }
+                        startActivityForResult(intent, PICK_PDF_REQUEST)
+                    }
+                }
+                labLayout.addView(uploadPdfBtn)
+
+                pdfStatusText = TextView(this).apply {
+                    text = "All 45 fields are optional. Upload a lab PDF to auto-fill or type values manually; blank boxes assume normal baselines."
+                    textSize = 12f
+                    setTextColor(Color.rgb(0, 90, 140))
+                    setPadding(0, 6, 0, 10)
+                }
+                labLayout.addView(pdfStatusText)
+
+                labResultView = TextView(this).apply {
                     textSize = 14f
                     setPadding(0, 12, 0, 20)
                 }
@@ -233,25 +305,24 @@ jobs:
                 xrayInterpreter = loadModel("xray_predictor.tflite")
 
                 labResultView.text = if (labInterpreter != null) {
-                    "Lab model loaded. Fill only available report tests; blank fields assume normal values."
+                    "25-Condition lab model loaded."
                 } else {
-                    "Lab model missing from APK assets."
+                    "complete_health_predictor_25d.tflite missing from APK assets."
                 }
 
-                val inputs = mutableListOf<EditText>()
-                for ((label, hintText, _) in featureSpecs) {
+                for (spec in featureSpecs) {
                     val tv = TextView(this).apply {
-                        text = label
+                        text = spec.label
                         textSize = 13f
                         setPadding(0, 8, 0, 2)
                     }
                     val et = EditText(this).apply {
-                        hint = hintText
+                        hint = spec.hint
                         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
                     }
                     labLayout.addView(tv)
                     labLayout.addView(et)
-                    inputs.add(et)
+                    labInputs.add(et)
                 }
 
                 val labActionRow = LinearLayout(this).apply {
@@ -262,7 +333,7 @@ jobs:
                     text = "Analyze Lab Tests"
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
                     setOnClickListener {
-                        runLabPrediction(inputs, labResultView)
+                        runLabPrediction(labInputs, labResultView)
                         scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
                     }
                 }
@@ -270,9 +341,10 @@ jobs:
                     text = "Clear"
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     setOnClickListener {
-                        inputs.forEach { it.setText("") }
+                        labInputs.forEach { it.setText("") }
                         latestLabFlags.clear()
-                        labResultView.text = "Cleared."
+                        pdfStatusText.text = "Fields cleared."
+                        labResultView.text = "Enter values or upload a PDF."
                     }
                 }
                 labActionRow.addView(predictLabBtn)
@@ -280,6 +352,7 @@ jobs:
                 labLayout.addView(labActionRow)
                 labLayout.addView(labResultView)
 
+                // --- TAB 2: CHEST X-RAY ---
                 val xrayLayout = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     visibility = View.GONE
@@ -287,7 +360,7 @@ jobs:
 
                 xrayStatusText = TextView(this).apply {
                     text = if (xrayInterpreter != null) {
-                        "Chest X-Ray vision model loaded (14 thoracic findings). Select an X-ray image from your device."
+                        "Chest X-Ray vision model loaded (14 thoracic findings). Select an X-ray image."
                     } else {
                         "xray_predictor.tflite not found in APK assets."
                     }
@@ -329,6 +402,7 @@ jobs:
                 xrayLayout.addView(analyzeXrayBtn)
                 xrayLayout.addView(xrayResultView)
 
+                // --- TAB 3: MENTAL HEALTH QUIZ ---
                 val mentalLayout = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     visibility = View.GONE
@@ -392,6 +466,7 @@ jobs:
                 mentalLayout.addView(analyzeMentalBtn)
                 mentalLayout.addView(mentalResultView)
 
+                // --- TAB 4: FULL COMBINED REPORT ---
                 val combinedLayout = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     visibility = View.GONE
@@ -436,19 +511,135 @@ jobs:
 
             override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
                 super.onActivityResult(requestCode, resultCode, data)
-                if (requestCode == PICK_XRAY_REQUEST && resultCode == RESULT_OK) {
-                    val uri: Uri? = data?.data
-                    if (uri != null) {
-                        contentResolver.openInputStream(uri)?.use { stream ->
-                            val bmp = BitmapFactory.decodeStream(stream)
-                            if (bmp != null) {
-                                selectedXrayBitmap = bmp
-                                xrayPreview.setImageBitmap(bmp)
-                                xrayStatusText.text = "X-Ray image loaded (${bmp.width}x${bmp.height}). Tap Analyze Chest X-Ray."
+                val uri: Uri = data?.data ?: return
+                if (resultCode != RESULT_OK) return
+
+                if (requestCode == PICK_XRAY_REQUEST) {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        val bmp = BitmapFactory.decodeStream(stream)
+                        if (bmp != null) {
+                            selectedXrayBitmap = bmp
+                            xrayPreview.setImageBitmap(bmp)
+                            xrayStatusText.text = "X-Ray image loaded (${bmp.width}x${bmp.height}). Tap Analyze Chest X-Ray."
+                        }
+                    }
+                } else if (requestCode == PICK_PDF_REQUEST) {
+                    extractLabValuesFromPdf(uri)
+                }
+            }
+
+            private fun extractLabValuesFromPdf(uri: Uri) {
+                pdfStatusText.text = "Reading PDF pages offline with OCR... Please wait."
+                bgExecutor.execute {
+                    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                    try {
+                        val pfd = contentResolver.openFileDescriptor(uri, "r")
+                            ?: throw IllegalStateException("Unable to open PDF file.")
+                        val allLines = mutableListOf<String>()
+                        var pageCount = 0
+
+                        pfd.use { descriptor ->
+                            PdfRenderer(descriptor).use { renderer ->
+                                pageCount = renderer.pageCount
+                                val maxPages = min(pageCount, 12)
+                                for (i in 0 until maxPages) {
+                                    renderer.openPage(i).use { page ->
+                                        val scale = min(2.0f, 1600f / page.width.coerceAtLeast(1))
+                                        val width = (page.width * scale).toInt().coerceAtLeast(400)
+                                        val height = (page.height * scale).toInt().coerceAtLeast(400)
+                                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                        bitmap.eraseColor(Color.WHITE)
+                                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                                        val visionText = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)))
+                                        for (block in visionText.textBlocks) {
+                                            for (line in block.lines) {
+                                                val cleaned = line.text.trim()
+                                                if (cleaned.isNotEmpty()) allLines.add(cleaned)
+                                            }
+                                        }
+                                        bitmap.recycle()
+                                    }
+                                }
                             }
+                        }
+
+                        val extracted = parseLabLines(allLines)
+                        runOnUiThread {
+                            labInputs.forEach { it.setText("") }
+                            for ((idx, value) in extracted) {
+                                labInputs[idx].setText(value.toString())
+                            }
+                            if (extracted.isEmpty()) {
+                                pdfStatusText.text = "Scanned $pageCount page(s) but matched 0 lab values. Please enter values manually."
+                            } else {
+                                pdfStatusText.text = "Auto-filled ${extracted.size} of 45 fields from $pageCount PDF page(s). Review the values below, then tap Analyze Lab Tests."
+                            }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            pdfStatusText.text = "PDF read failed: ${e.message}"
+                        }
+                    } finally {
+                        recognizer.close()
+                    }
+                }
+            }
+
+            private fun parseLabLines(lines: List<String>): Map<Int, Float> {
+                val found = mutableMapOf<Int, Float>()
+                val numberRegex = Regex("""(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![A-Za-z0-9.])""")
+                val rangeCleanup = Regex("""\([^)]*\)|\[[^\]]*]""")
+
+                val orderedSpecs = featureSpecs.indices.sortedByDescending { idx ->
+                    featureSpecs[idx].aliases.maxOf { it.length }
+                }
+
+                for (i in lines.indices) {
+                    val rawLine = lines[i]
+                    val lowerLine = rawLine.lowercase()
+
+                    for (idx in orderedSpecs) {
+                        if (found.containsKey(idx)) continue
+                        val spec = featureSpecs[idx]
+
+                        var matchedEnd = -1
+                        for (alias in spec.aliases) {
+                            val aliasRegex = Regex("""(?<![a-z0-9])${Regex.escape(alias)}(?![a-z0-9])""")
+                            val m = aliasRegex.find(lowerLine)
+                            if (m != null) {
+                                matchedEnd = m.range.last + 1
+                                break
+                            }
+                        }
+                        if (matchedEnd == -1) continue
+
+                        val afterLabel = rangeCleanup.replace(rawLine.substring(matchedEnd), " ")
+                        val candidates = mutableListOf<Float>()
+
+                        for (m in numberRegex.findAll(afterLabel)) {
+                            val v = m.groupValues[1].replace(",", "").toFloatOrNull()
+                            if (v != null && v in spec.minVal..spec.maxVal) {
+                                candidates.add(v)
+                                break
+                            }
+                        }
+
+                        if (candidates.isEmpty() && i + 1 < lines.size) {
+                            val nextCleaned = rangeCleanup.replace(lines[i + 1], " ")
+                            val nextMatch = numberRegex.find(nextCleaned)
+                            val v = nextMatch?.groupValues?.get(1)?.replace(",", "")?.toFloatOrNull()
+                            if (v != null && v in spec.minVal..spec.maxVal) {
+                                candidates.add(v)
+                            }
+                        }
+
+                        if (candidates.isNotEmpty()) {
+                            found[idx] = candidates[0]
                         }
                     }
                 }
+                return found
             }
 
             private fun loadModel(assetName: String): Interpreter? {
@@ -475,11 +666,11 @@ jobs:
                         entered++
                         parsed
                     } else {
-                        featureSpecs[idx].third
+                        featureSpecs[idx].baseline
                     }
                 }
                 if (entered == 0) {
-                    resultView.text = "Enter at least one lab value before analyzing."
+                    resultView.text = "Enter at least one lab value or upload a PDF before analyzing."
                     return
                 }
                 val outputArray = Array(1) { FloatArray(25) }
@@ -565,6 +756,7 @@ jobs:
             }
 
             override fun onDestroy() {
+                bgExecutor.shutdownNow()
                 labInterpreter?.close()
                 xrayInterpreter?.close()
                 super.onDestroy()
