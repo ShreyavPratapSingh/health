@@ -29,6 +29,12 @@ jobs:
           cp -f xray_predictor.tflite app/src/main/assets/xray_predictor.tflite
         fi
 
+    - name: Enable AndroidX in gradle.properties
+      run: |
+        touch gradle.properties
+        grep -qxF 'android.useAndroidX=true' gradle.properties || echo 'android.useAndroidX=true' >> gradle.properties
+        grep -qxF 'android.enableJetifier=true' gradle.properties || echo 'android.enableJetifier=true' >> gradle.properties
+
     - name: Add Offline ML Kit OCR Dependency to Gradle
       run: |
         python3 - << 'PYEOF'
